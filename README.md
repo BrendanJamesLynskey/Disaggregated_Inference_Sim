@@ -497,6 +497,17 @@ decision is below the step time, the excess exposed when it is above, a hand-com
 sessions/s x round trip 2, 10, 50 us x host base 20 us, 200 us, 2 ms; `examples/sched_placement.json`, cache beside it). Results: `examples/results.md` section 33 and the
 Inference Architecture Lab's `results/investigation/inv12_who_schedules.md`.
 
+## A third agent workload: `--workload agent-public` (brief INV-13)
+
+`--workload agent-public` replays the same generator driven by INV-11's `fit_params.agent_public` (4,497 sampled public agent trajectories; the Inference Architecture
+Lab's `results/investigation/inv11_public_traces.json`): a 1,119-token shared prefix, about 40 steps a session, no sub-agents. The public data has no timestamps, so the
+tool waits are **borrowed** (an assumption): a lognormal with the median (1,116 ms) and log-sigma (1.78) of INV-09's fitted interactive tool durations (one author's sessions);
+`max_context` 131,072 is also an assumption. `wait_scale` 0.25 and 4 give the sensitivity. Every key the fit left out, its value and why: `src/disagg_sim/data/agent_traces.meta.json`.
+Nothing else changes: the preset is a new key and a new trace file, so every earlier workload, config and number is bit-identical (`tests/test_agent_public_inv13.py` re-checks the 14 INV-02
+golden digests and the SHA-256 of the two earlier trace files, and pins the preset). `examples/three_workloads.py` re-runs INV-06's reference cells, INV-08's cheapest-placement screen,
+INV-09's tool levers and INV-12's host-scheduling cells on it and reads the two earlier workloads from their own sweeps (`examples/three_workloads_cache.jsonl`); results:
+`examples/results.md` section 34 and the Inference Architecture Lab's `results/investigation/inv13_three_workloads.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

@@ -52,7 +52,7 @@ RTTS = [2e-6, 10e-6, 50e-6]
 BASES = [20e-6, 200e-6, 2e-3]
 PER_SEQ, PER_SESSION, EVENT_FRAC = 1e-6, 0.2e-6, 0.1
 ONCHIP_CYCLES, CLOCK = 200, 1.0e9
-N_SESS = {"agent": 16, "agent-measured": 24}
+N_SESS = {"agent": 16, "agent-measured": 24, "agent-public": 16}
 STEP_BREAKEVEN_FRAC = 0.05
 
 

@@ -425,4 +425,15 @@ AGENT_WORKLOADS = {w.key: w for w in (
                   "(INV-03): lognormal fits to one author's own agent sessions on one provider, so the lengths, the "
                   "tool waits and the cached share (98.5% of later-step input read from cache) are one person's "
                   "workload, not a population. Same SLOs as `agent` (assumptions)."),
+    AgentPreset(
+        "agent-public", "Agent (public trajectories, INV-11 fit)", "agent_trace_public.jsonl", ttft_slo=2.0, tpot_slo=0.03,
+        rationale="The same generator driven by `fit_params.agent_public` of results/investigation/inv11_public_traces.json "
+                  "(INV-11): lognormal fits to 4,497 sampled trajectories from three published agent datasets (two SWE-agent "
+                  "sets and one OpenHands set; tokens counted with one open tokenizer), so the shape is "
+                  "independent of one author's sessions but the scale is that of benchmark tasks (a 1,119-token shared prefix "
+                  "and 40 steps a session, against 27,525 tokens and 11 steps for `agent-measured`). The data has no timestamps, "
+                  "so the tool waits are BORROWED: a lognormal with the median (1,116 ms) and log-sigma (1.78) of INV-09's fitted "
+                  "`interactive` duration mixture (one author's tool durations, an assumption here), and `max_context` is 131,072 "
+                  "(Llama-3.1 context, as for `agent-measured`; the fit has none). No sub-agents (the datasets have none). "
+                  "Same SLOs as `agent` (assumptions)."),
 )}

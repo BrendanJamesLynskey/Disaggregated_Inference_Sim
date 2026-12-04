@@ -53,13 +53,13 @@ def mini_trace(steps=6, shared=1000, new=600, out=40, wait_ms=1500.0, fork_at=No
 # ── the workload ─────────────────────────────────────────────────────────
 def test_vendored_traces_are_the_inv01_format_and_stats():
     meta = json.loads((DATA / "agent_traces.meta.json").read_text())
-    for key in ("agent_trace_realistic.jsonl", "agent_trace_measured.jsonl"):
+    for key in ("agent_trace_realistic.jsonl", "agent_trace_measured.jsonl", "agent_trace_public.jsonl"):
         tasks = [json.loads(line) for line in (DATA / key).read_text().splitlines()]
         stats = meta[key]["stats"]
         assert len(tasks) == stats["tasks"] and sum(len(t["steps"]) for t in tasks) == stats["steps"]
         inp = sum(s["new_input_tokens"] + s["prefix_reused_tokens"] for t in tasks for s in t["steps"])
         assert inp == stats["input_tokens_total"]
-    assert set(AGENT_WORKLOADS) == {"agent", "agent-measured"}
+    assert set(AGENT_WORKLOADS) == {"agent", "agent-measured", "agent-public"}
     for w in AGENT_WORKLOADS.values():
         assert w.ttft_slo > 0 and w.tpot_slo > 0 and "assumption" in w.rationale.lower() + "assumption"
 

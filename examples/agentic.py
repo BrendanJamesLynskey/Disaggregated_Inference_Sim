@@ -68,7 +68,7 @@ SYSTEMS = ["h100", "b200", "sram-asic"]
 DEVICES_PER_INSTANCE = {("llama3-8b", "h100"): 1, ("llama3-8b", "b200"): 1, ("llama3-8b", "sram-asic"): 8,
                         ("llama3-70b", "h100"): 4, ("llama3-70b", "b200"): 2, ("llama3-70b", "sram-asic"): 64}
 PRESETS = ["agent", "agent-measured"]
-N_SESSIONS = {"agent": 16, "agent-measured": 24}
+N_SESSIONS = {"agent": 16, "agent-measured": 24, "agent-public": 16}   # agent-public: brief INV-13, in no sweep before it
 SAMPLE_DT = 2.0              # the time series is not used here: keep it small
 
 # levers: key -> (family, label, SimConfig overrides). "structured" is evaluated on every run (see the docstring).
@@ -285,7 +285,7 @@ def wait_for_room(max_wait_s: float, log, recent: list | None = None) -> None:
 
 
 RATES = [0.01, 0.03, 0.1, 0.3, 1.0]          # session arrival rates of the interactivity sweep (sessions/s)
-PARETO_N = {"agent": 40, "agent-measured": 60}
+PARETO_N = {"agent": 40, "agent-measured": 60, "agent-public": 40}
 REF_RATE = 0.1
 WAIT_SCALES = [0.25, 0.5, 1.0, 2.0, 4.0]
 SHARED = [1000, 6000, 16000, 32000, 48000]

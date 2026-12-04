@@ -21,5 +21,16 @@
    "input_to_output": 107.8
   }
  },
- "caveat": "the measured statistics are one author's sessions on one provider"
+ "caveat": "agent_trace_measured: one author's sessions on one provider; agent_trace_public: benchmark-task trajectories, tool waits borrowed from the measured author",
+ "agent_trace_public.jsonl": {
+  "command": "generate(replace(TraceParams(), **fit_params['agent_public']['params'] minus prefix_reuse_share_later_steps, short_out as a tuple, max_context=131072, fanout_steps=8, fanout_width=1, wait_median_ms=1116.0, wait_sigma=1.78), 48 tasks, seed 1); Inference_Architecture_Lab model/agent_traces.py at 1158bc2, results/investigation/inv11_public_traces.json at 3914b86",
+  "assumptions": "The fit has no wait_median_ms, wait_sigma or max_context (no timestamps, no context-limit record). wait_median_ms 1116.0 and wait_sigma 1.78 are the median and log-sigma of INV-09's fitted `interactive` tool-duration mixture (category call shares x per-category lognormals, 200,000 draws, seed 1), borrowed from one author's sessions; max_context 131072 (Llama-3.1 context, as for the measured preset); fanout_prob is 0.0 in the fit so fanout_width (1) and fanout_steps (8) are unused; tool_def_tokens 0 because the tool schemas are not in the public text (system_tokens 1119 is the system message only); prefix_reuse_share_later_steps (0.969) has no generator parameter, the generator's own reuse is the previous step's whole context.",
+  "stats": {
+   "tasks": 48,
+   "steps": 1493,
+   "input_tokens_total": 34296148,
+   "output_tokens_total": 398396,
+   "input_to_output": 86.1
+  }
+ }
 }
