@@ -110,6 +110,18 @@ class SimConfig:
     # of the hardware design, not a measured one (no source: an ASSUMPTION the screening sweeps over); it is applied to the
     # static-energy accounting only, so timing is untouched and wake-up latency and gating-entry thresholds are not modelled.
     idle_gate_saving: float = 0.0
+    # Brief INV-09: tool-calling levers (agent workloads built with a toolcalls.ToolModel; every default reproduces the
+    # behaviour above exactly). ``early_dispatch``: a step's tool starts when its first call is complete in the token
+    # stream, so the tokens still being decoded afterwards (``Request.lead_tokens``) overlap the tool (Conveyor,
+    # arXiv:2406.00059). ``tool_host_s``: a host round trip per call (stop detection, host interrupt, result transfer), added
+    # to the wait: an ASSUMPTION, swept. ``resume_priority``: a step resuming after a tool wait with its KV parked jumps the
+    # queue of new work (the KV is warm; the idea of Autellix, arXiv:2502.13965, prioritising by program state).
+    # ``tool_wait_hint``: the adaptive KV policy uses the step's predicted wait (its tool category's median) instead of
+    # ``tool_wait_estimate`` (InferCept's estimate, arXiv:2402.01869).
+    early_dispatch: bool = False
+    tool_host_s: float = 0.0
+    resume_priority: bool = False
+    tool_wait_hint: bool = False
 
     @property
     def scheduled(self) -> bool:
@@ -141,6 +153,9 @@ class SimConfig:
             parts.append(f"idle_gate_saving={self.idle_gate_saving}")
         if self.tool_wait_kv != "discard":
             parts.append(f"tool_wait_kv={self.tool_wait_kv}")
+        if self.early_dispatch or self.tool_host_s or self.resume_priority or self.tool_wait_hint:
+            parts.append(f"tool levers early_dispatch={self.early_dispatch} tool_host_s={self.tool_host_s} "
+                         f"resume_priority={self.resume_priority} tool_wait_hint={self.tool_wait_hint}")
         for k in ("parallel", "prefill_parallel", "decode_parallel", "speculative"):
             if getattr(self, k) is not None:
                 parts.append(f"{k}={getattr(self, k)}")
@@ -994,6 +1009,18 @@ class ScheduledInstance(Instance):
         r.nodes.append(n)
 
     # ── steps ──
+    def submit(self, r: Request) -> None:
+        """As the base queue, except (``resume_priority``) a step resuming onto its parked KV goes ahead of new work."""
+        if self.sim.cfg.resume_priority and r.after is not None and r.after in self.parked:
+            i = 0
+            while i < len(self.queue) and self.queue[i].after is not None and self.queue[i].after in self.parked:
+                i += 1
+            self.queue.insert(i, r)
+            if self._wake is not None and not self._wake.triggered:
+                self._wake.succeed()
+            return
+        super().submit(r)
+
     def finish_row(self, r: Request) -> None:
         if self.twk != "discard" and r.rid in self.sim.successor and r.alloc > 0:
             how = self.choose_park(r)
@@ -1025,7 +1052,8 @@ class ScheduledInstance(Instance):
         t_recompute = self.cost.step_mixed(0, 0, [(r.covered, priv, True)]).time
         evictable = sum(n.units for n in self.cache.nodes.values() if n.refs == 0) if self.cache is not None else 0
         scarcity = max(0, self.kv_used - r.alloc - evictable) / self.kv_cap
-        waste = {"keep": priv * cfg.tool_wait_estimate * scarcity, "swap": t_swap * (others + priv),
+        est = r.wait_hint if (cfg.tool_wait_hint and r.wait_hint is not None) else cfg.tool_wait_estimate
+        waste = {"keep": priv * est * scarcity, "swap": t_swap * (others + priv),
                  "discard": t_recompute * (others + priv)}
         return min(waste, key=waste.get)
 
@@ -1619,6 +1647,13 @@ class Simulation:
         self.n_done += 1
         if self.successor:
             nxt = self.successor.get(r.rid)
+            if nxt is not None and r.n_calls and (self.cfg.early_dispatch or self.cfg.tool_host_s):
+                # brief INV-09: the wait is the tool's execution less what overlapped the decode, plus the host round trip
+                lead_s = 0.0
+                if self.cfg.early_dispatch and r.output_len > 1 and r.first_token is not None:
+                    lead_s = r.lead_tokens * (r.finish - r.first_token) / (r.output_len - 1)
+                r.host_s = self.cfg.tool_host_s * r.n_calls
+                nxt.think = max(0.0, r.tool_exec_s - lead_s) + r.host_s
             if nxt is not None:
                 ev = self.env.timeout(nxt.think)
                 if nxt.rid in self.pending:       # a join: also waits for its sub-agents

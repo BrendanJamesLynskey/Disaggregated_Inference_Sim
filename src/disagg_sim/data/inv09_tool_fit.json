@@ -1,0 +1,196 @@
+{
+ "classes": {
+  "interactive": {
+   "call_char_share": {
+    "keys": 0.0328,
+    "name": 0.0051,
+    "punctuation": 0.0285,
+    "values": 0.9335
+   },
+   "call_tokens": {
+    "mean": 349.2655,
+    "median": 220.6703,
+    "n": 18218,
+    "sigma": 0.9583
+   },
+   "calls_per_step": {
+    "1": 0.903,
+    "2": 0.0797,
+    "3": 0.0132,
+    "4+": 0.0041,
+    "mean_of_4plus": 4.418
+   },
+   "categories": {
+    "edit": {
+     "call_share": 0.0414,
+     "mean_s": 6.4173,
+     "median_s": 1.1797,
+     "sigma": 2.001
+    },
+    "file_read": {
+     "call_share": 0.0274,
+     "mean_s": 0.2322,
+     "median_s": 0.1021,
+     "sigma": 0.758
+    },
+    "other": {
+     "call_share": 0.0582,
+     "mean_s": 2.8276,
+     "median_s": 1.0638,
+     "sigma": 1.713
+    },
+    "search": {
+     "call_share": 0.0099,
+     "mean_s": 0.0542,
+     "median_s": 0.0224,
+     "sigma": 0.415
+    },
+    "shell": {
+     "call_share": 0.8518,
+     "mean_s": 4.769,
+     "median_s": 1.1888,
+     "sigma": 1.709
+    },
+    "web": {
+     "call_share": 0.0113,
+     "mean_s": 8.4881,
+     "median_s": 6.487,
+     "sigma": 0.284
+    }
+   },
+   "error_share_of_calls": 0.0197,
+   "jumpable_share": 0.0614,
+   "jumpable_share_upper_bound": 0.2145,
+   "p_tool_step": 0.8028,
+   "result_tokens": {
+    "mean": 662.1708,
+    "median": 262.2163,
+    "n": 16261,
+    "sigma": 1.3611
+   }
+  },
+  "subagent": {
+   "call_char_share": {
+    "keys": 0.0186,
+    "name": 0.004,
+    "punctuation": 0.0187,
+    "values": 0.9588
+   },
+   "call_tokens": {
+    "mean": 333.5933,
+    "median": 185.4075,
+    "n": 99504,
+    "sigma": 1.0839
+   },
+   "calls_per_step": {
+    "1": 0.9536,
+    "2": 0.0279,
+    "3": 0.0087,
+    "4+": 0.0098,
+    "mean_of_4plus": 5.05
+   },
+   "categories": {
+    "edit": {
+     "call_share": 0.0138,
+     "mean_s": 0.2985,
+     "median_s": 0.1013,
+     "sigma": 0.642
+    },
+    "file_read": {
+     "call_share": 0.0198,
+     "mean_s": 0.1958,
+     "median_s": 0.0759,
+     "sigma": 1.017
+    },
+    "other": {
+     "call_share": 0.0125,
+     "mean_s": 0.3432,
+     "median_s": 0.1379,
+     "sigma": 0.54
+    },
+    "search": {
+     "call_share": 0.0036,
+     "mean_s": 0.0252,
+     "median_s": 0.0189,
+     "sigma": 0.423
+    },
+    "shell": {
+     "call_share": 0.9327,
+     "mean_s": 94.6308,
+     "median_s": 2.4817,
+     "sigma": 3.436
+    },
+    "web": {
+     "call_share": 0.0175,
+     "mean_s": 8.3562,
+     "median_s": 5.8672,
+     "sigma": 0.386
+    }
+   },
+   "error_share_of_calls": 0.0261,
+   "jumpable_share": 0.0372,
+   "jumpable_share_upper_bound": 0.174,
+   "p_tool_step": 0.9837,
+   "result_tokens": {
+    "mean": 1538.5654,
+    "median": 294.1048,
+    "n": 91006,
+    "sigma": 1.8192
+   }
+  },
+  "unattended": {
+   "call_char_share": {
+    "keys": 0.0175,
+    "name": 0.004,
+    "punctuation": 0.0184,
+    "values": 0.9601
+   },
+   "call_tokens": {
+    "mean": 327.5854,
+    "median": 161.2078,
+    "n": 488,
+    "sigma": 1.1908
+   },
+   "calls_per_step": {
+    "1": 0.9656,
+    "2": 0.0194,
+    "3": 0.0151,
+    "4+": 0.0,
+    "mean_of_4plus": null
+   },
+   "categories": {
+    "file_read": {
+     "call_share": 0.0668,
+     "mean_s": 0.5309,
+     "median_s": 0.0633,
+     "sigma": 1.205
+    },
+    "shell": {
+     "call_share": 0.9332,
+     "mean_s": 39.1346,
+     "median_s": 0.3987,
+     "sigma": 2.731
+    }
+   },
+   "error_share_of_calls": 0.043,
+   "jumpable_share": 0.0359,
+   "jumpable_share_upper_bound": 0.179,
+   "p_tool_step": 0.9728,
+   "result_tokens": {
+    "mean": 2827.3076,
+    "median": 644.043,
+    "n": 463,
+    "sigma": 1.7201
+   }
+  }
+ },
+ "method": {
+  "fixed_tokens_per_step": 74.73161105924902,
+  "note": "call tokens = characters of the call JSON x rho, rho from a least-squares fit out = a + rho x chars over steps holding exactly one tool_use block and nothing else; a = fixed tokens per step the characters do not explain. Character shares are exact; token figures are estimates. eda_headless token figures are left out: its stream output_tokens are not final counts.",
+  "rho_calibration_steps": 33774,
+  "rho_tokens_per_char": 0.4152628641676196,
+  "rung": "R1: measured from the provider's transcripts; call tokens estimated from characters (see rho)",
+  "source": "the author's own agent sessions (coding and hardware-design agents)"
+ },
+ "source": "the author's own agent sessions (coding agents), aggregated; see Inference_Architecture_Lab results/investigation/inv09_tool_call_stats.json"
+}

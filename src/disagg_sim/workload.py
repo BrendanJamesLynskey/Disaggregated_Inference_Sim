@@ -70,6 +70,16 @@ class Request:
     after_all: tuple = field(default=(), repr=False)
     energy_j: float = field(default=0.0, repr=False)
     dev_s: float = field(default=0.0, repr=False)
+    # Tool calls (brief INV-09; inert at their defaults). Stamped on the step that ends in a tool wait: its calls, their
+    # tokens, the tokens after the first call is complete (``lead_tokens``), the wait's execution time and a predicted
+    # wait for the KV policy; ``host_s`` is stamped by the simulator (the host round trip charged after the step).
+    n_calls: int = field(default=0, repr=False)
+    call_tokens: int = field(default=0, repr=False)
+    lead_tokens: int = field(default=0, repr=False)
+    tool_exec_s: float = field(default=0.0, repr=False)
+    wait_hint: float | None = field(default=None, repr=False)
+    host_s: float = field(default=0.0, repr=False)
+    jumped_tokens: int = field(default=0, repr=False)
 
     # ── derived latencies ────────────────────────────────────────────────
     @property
@@ -183,7 +193,7 @@ def chat_sessions(rate: float, n: int, prompt: LengthDist, output: LengthDist, s
 
 
 def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, *, system_variants: int = 1,
-                   wait_scale: float = 1.0) -> list[Request]:
+                   wait_scale: float = 1.0, tools=None) -> list[Request]:
     """``n_tasks`` agent sessions replayed from INV-01 trace tasks (``model/agent_traces.py`` JSONL; one dict per task).
 
     Sessions start as a Poisson process at ``rate`` per second and take the trace's parent tasks in order, cycling;
@@ -199,6 +209,10 @@ def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, 
     steps and waits; the parent's step k+1 is released when both its own tool wait is over and every sub-agent's last
     step has finished (``after_all``: a join; the wait and the sub-agents run concurrently, so a long sub-agent run
     stretches the task). ``system_variants`` distinct system prompts (the trace's length each) are chosen uniformly.
+
+    ``tools`` (a ``toolcalls.ToolModel``; brief INV-09) replaces each step's recorded wait by a modelled one: calls per
+    step, a duration per call from its category, and the tokens of the call; see that module. ``None`` (the default)
+    changes nothing.
     """
     parents = [t for t in tasks if t.get("parent") is None]
     if not parents:
@@ -208,6 +222,7 @@ def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, 
         if t.get("parent") is not None:
             kids.setdefault(t["parent"], []).append(t)
     rng = random.Random(seed)
+    trng = tools.rng(seed) if tools is not None else None
     t0, reqs = 0.0, []
 
     def run_agent(task, sid, agent_no, chain, hist, spawn_rid):
@@ -217,8 +232,21 @@ def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, 
         for c in kids.get(task["task"], ()):
             forks.setdefault(c["fork_step"], []).append(c)
         join: tuple = ()
+        carry = 0                                 # (tools) jump-forward tokens appended to the next step's prefill
         for k, st in enumerate(task["steps"]):
             new, out = st["new_input_tokens"], st["output_tokens"]
+            tev = None
+            if tools is not None:
+                if k > 0:
+                    new = tools.shrink_result(new)
+                new += carry
+                carry = 0
+                if k + 1 < len(task["steps"]):
+                    tev = tools.draw_step(trng, out)
+                    if k in forks:                # a spawning step keeps its call tokens: the sub-agents inherit its context
+                        tev["jump"] = 0
+                    out -= tev["jump"]
+                    carry = tev["jump"]
             r = Request(len(reqs), 0.0, hist + new, out, prefix=chain, emit_key=f"a{sid}.{agent_no}.{k}", after=prev,
                         think=prev_wait * wait_scale if prev is not None else 0.0, task=sid, agent=agent_no, step=k,
                         structured=bool(st["structured"]), spawn_of=spawn_rid if prev is None else None,
@@ -229,6 +257,10 @@ def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, 
             chain = chain + ((r.emit_key, new + out),)
             hist += new + out
             prev, prev_wait, join = r.rid, st["tool_wait_ms"] / 1000.0, ()
+            if tev is not None:
+                prev_wait = tev["exec_s"]
+                r.n_calls, r.call_tokens, r.lead_tokens = tev["n"], tev["call_tokens"], tev["lead_tokens"]
+                r.tool_exec_s, r.wait_hint, r.jumped_tokens = tev["exec_s"] * wait_scale, tev["hint_s"] * wait_scale, tev["jump"]
             if k in forks:                        # sub-agents spawned by this step's tool call
                 lasts = []
                 for j, c in enumerate(forks[k]):
@@ -361,13 +393,14 @@ class AgentPreset:
     # Which fraction of steps is structured is the trace's own (``structured`` per step); these two are the sweep's knobs.
     structured_all: bool = False       # force every step to be a structured (masked) call
     wait_scale: float = 1.0            # scale every tool wait
+    tools: object = None               # brief INV-09: a toolcalls.ToolModel replacing the recorded waits (None: as recorded)
 
     def tasks(self) -> list[dict]:
         return [json.loads(line) for line in (DATA / self.trace_file).read_text().splitlines() if line.strip()]
 
     def generate(self, rate: float, n: int, seed: int = 0, *, tasks: list[dict] | None = None) -> list[Request]:
         reqs = agent_sessions(tasks if tasks is not None else self.tasks(), rate, n, seed,
-                              system_variants=self.system_variants, wait_scale=self.wait_scale)
+                              system_variants=self.system_variants, wait_scale=self.wait_scale, tools=self.tools)
         if self.structured_all:
             for r in reqs:
                 r.structured = True
