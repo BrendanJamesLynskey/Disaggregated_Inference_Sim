@@ -134,6 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--microbatches", type=int, help="pipeline micro-batches per step (default pp)")
     g.add_argument("--pp-microbatches", type=int, help="brief INV-10: micro-batches of sequences cycling through the pipeline "
                    "stages in steady state (default 1 = off; above 1 replaces --microbatches' per-step GPipe schedule)")
+    g.add_argument("--pipeline", choices=("off", "stages"), default="off",
+                   help="brief INV-18: 'stages' makes every pipeline stage its own server (colocated, chunked; --pp-microbatches is the "
+                        "number of micro-batches the running rows are split into, default pp)")
     g.add_argument("--expert-imbalance", type=float, help="busiest GPU's expert load over the mean (default 1)")
     g.add_argument("--scale-up-link", choices=LINKS, help="link inside an instance (default: the device's NVLink)")
     for pool in ("prefill", "decode"):
@@ -164,11 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parallel_from_args(a, tp, pp):
-    if tp is None and pp is None and (a is None or (a.ep is None and a.microbatches is None and a.pp_microbatches is None)):
+    if tp is None and pp is None and (a is None or (a.ep is None and a.microbatches is None and a.pp_microbatches is None
+                                                 and a.pipeline == "off")):
         return None
     return Parallel(tp=tp or 1, pp=pp or 1, ep=(a.ep or 1) if a is not None else 1,
                     microbatches=a.microbatches if a is not None else None,
                     pp_microbatches=(a.pp_microbatches or 1) if a is not None else 1,
+                    pipeline=a.pipeline if a is not None else "off",
                     expert_imbalance=(a.expert_imbalance or 1.0) if a is not None else 1.0,
                     link=a.scale_up_link if a is not None else None)
 
