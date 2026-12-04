@@ -13,6 +13,9 @@
     disagg-sim --model opt-13b --device a100-40g --devices-per-instance 1 --kv-policy paged --preemption swap
     disagg-sim --mode colocated --model llama3-70b --tp 4 --weight-format fp8 --compute-format fp8 --workload chat
     disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --speculative mtp --gamma 3 --alpha 0.7
+    disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --workload agent --requests 12 --rate 0.05 \\
+        --kv-policy paged --prefix-caching --tool-wait-kv adaptive          # agent sessions; --requests counts sessions
+    disagg-sim --mode colocated --model llama3-8b --device sram-asic --devices-per-instance 8 --workload agent-measured
 """
 
 from __future__ import annotations
@@ -21,20 +24,21 @@ import argparse
 import json
 from dataclasses import replace
 
-from .hardware import ACCELERATORS, KV_PRESETS, LINKS, MODELS, QUANT_FORMATS, Parallel
+from .agent_metrics import summarise_tasks
+from .hardware import DEVICE_PRESETS, KV_PRESETS, LINKS, MODELS, QUANT_FORMATS, Parallel
 from .metrics import format_report, summarise
 from .ppa import ppa_report
-from .sim import SimConfig, simulate
+from .sim import TOOL_WAIT_KV, SimConfig, simulate
 from .speculative import Speculative
 from .trace import write_trace
-from .workload import WORKLOADS, LengthDist, chat_sessions, poisson_workload
+from .workload import AGENT_WORKLOADS, WORKLOADS, LengthDist, chat_sessions, poisson_workload
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="disagg-sim", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", choices=MODELS, default="llama3-70b")
-    p.add_argument("--device", choices=ACCELERATORS, default="h100")
+    p.add_argument("--device", choices=DEVICE_PRESETS, default="h100")
     p.add_argument("--devices-per-instance", type=int, default=4)
     p.add_argument("--mode", choices=["disagg", "colocated"], default="disagg")
     p.add_argument("--prefill", type=int, default=1, help="prefill instances (disagg)")
@@ -49,8 +53,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-cv", type=float, default=0.5)
     p.add_argument("--ttft-slo", type=float, help="seconds (default 1.0, or the --workload preset's)")
     p.add_argument("--tpot-slo", type=float, help="seconds per token (default 0.025, or the --workload preset's)")
-    p.add_argument("--workload", choices=WORKLOADS,
-                   help="a named workload: its lengths, sessions and SLOs replace --prompt/--output/--turns/...")
+    p.add_argument("--workload", choices=[*WORKLOADS, *AGENT_WORKLOADS],
+                   help="a named workload: its lengths, sessions and SLOs replace --prompt/--output/--turns/...; "
+                        "agent and agent-measured replay INV-01 agent traces (--requests then counts sessions, --rate "
+                        "is sessions per second; adds per-task metrics)")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--compare", action="store_true",
                    help="also run colocated on prefill+decode instances")
@@ -66,8 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fast", action="store_true",
                    help="exact accelerated decode path (macro-steps + lazy bookkeeping)")
     g = p.add_argument_group("heterogeneous pools (default: --device for both)")
-    g.add_argument("--prefill-device", choices=ACCELERATORS)
-    g.add_argument("--decode-device", choices=ACCELERATORS)
+    g.add_argument("--prefill-device", choices=DEVICE_PRESETS)
+    g.add_argument("--decode-device", choices=DEVICE_PRESETS)
     g.add_argument("--prefill-devices-per-instance", type=int)
     g.add_argument("--decode-devices-per-instance", type=int)
     g.add_argument("--prefill-lm-head", choices=["all", "last"],
@@ -93,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--host-link", choices=LINKS, default="pcie5", help="swap path to host memory")
     g.add_argument("--prefix-caching", action="store_true",
                    help="LRU cache of shared prompt segments (SGLang RadixAttention, arXiv:2312.07104)")
+    g.add_argument("--tool-wait-kv", choices=TOOL_WAIT_KV, default="discard",
+                   help="KV of a session waiting for a tool (colocated): free it (default), keep it pinned, swap it to "
+                        "host memory, or choose per wait by expected cost (InferCept, arXiv:2402.01869)")
+    g.add_argument("--tool-wait-estimate", type=float, default=2.0, metavar="S",
+                   help="mean tool wait, seconds, that --tool-wait-kv adaptive assumes")
     g = p.add_argument_group("sessions with shared prefixes (the workload; --prompt is each turn's new input)")
     g.add_argument("--turns", type=int, default=1, help="turns per session (closed loop)")
     g.add_argument("--think", type=float, default=0.0, help="mean think time between turns, seconds")
@@ -142,7 +153,7 @@ def config_from_args(a) -> SimConfig:
                              ("ced_replay_on", a.ced_replay_on)) if v is not None}
     if ced:
         model = replace(model, **ced)
-    wp = WORKLOADS[a.workload] if getattr(a, "workload", None) else None
+    wp = (WORKLOADS.get(a.workload) or AGENT_WORKLOADS[a.workload]) if getattr(a, "workload", None) else None
     ttft = a.ttft_slo if a.ttft_slo is not None else (wp.ttft_slo if wp else 1.0)
     tpot = a.tpot_slo if a.tpot_slo is not None else (wp.tpot_slo if wp else 0.025)
     par = parallel_from_args(a, a.tp, a.pp)
@@ -153,9 +164,9 @@ def config_from_args(a) -> SimConfig:
             pools[f"{pool}_parallel"] = Parallel(tp=t or 1, pp=q or 1, ep=a.ep or 1, microbatches=a.microbatches,
                                                  expert_imbalance=a.expert_imbalance or 1.0, link=a.scale_up_link)
     spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed) if a.speculative else None
-    return SimConfig(model=model, device=ACCELERATORS[a.device],
-                     prefill_device=ACCELERATORS[a.prefill_device] if a.prefill_device else None,
-                     decode_device=ACCELERATORS[a.decode_device] if a.decode_device else None,
+    return SimConfig(model=model, device=DEVICE_PRESETS[a.device],
+                     prefill_device=DEVICE_PRESETS[a.prefill_device] if a.prefill_device else None,
+                     decode_device=DEVICE_PRESETS[a.decode_device] if a.decode_device else None,
                      prefill_devices_per_instance=a.prefill_devices_per_instance,
                      decode_devices_per_instance=a.decode_devices_per_instance,
                      kv_compression=KV_PRESETS[a.kv_compress] if a.kv_compress else None,
@@ -169,12 +180,13 @@ def config_from_args(a) -> SimConfig:
                      kv_policy=a.kv_policy, kv_block_size=a.kv_block_size, max_seq_len=a.max_seq_len,
                      preemption=a.preemption, host_link=LINKS[a.host_link], prefix_caching=a.prefix_caching,
                      parallel=par, weight_format=a.weight_format, kv_format=a.kv_format,
-                     compute_format=a.compute_format, speculative=spec, **pools)
+                     compute_format=a.compute_format, speculative=spec, tool_wait_kv=a.tool_wait_kv,
+                     tool_wait_estimate=a.tool_wait_estimate, **pools)
 
 
 def workload_from_args(a, rate: float):
     if getattr(a, "workload", None):
-        return WORKLOADS[a.workload].generate(rate, a.requests, seed=a.seed)
+        return (WORKLOADS.get(a.workload) or AGENT_WORKLOADS[a.workload]).generate(rate, a.requests, seed=a.seed)
     prompt, output = LengthDist(a.prompt, a.prompt_cv), LengthDist(a.output, a.output_cv)
     if getattr(a, "turns", 1) > 1 or getattr(a, "system_prompts", 0):
         return chat_sessions(rate, a.requests, prompt, output, seed=a.seed, turns=a.turns, think=a.think,
@@ -187,6 +199,8 @@ def run_once(cfg: SimConfig, a, rate: float) -> dict:
     if a.trace and res.trace:
         write_trace(res.trace, a.trace)
     m = summarise(res)
+    if getattr(a, "workload", None) in AGENT_WORKLOADS:
+        m["agent"] = summarise_tasks(res)
     if getattr(a, "ppa", False):
         m["ppa"] = ppa_report(cfg, m)
     return m
@@ -214,7 +228,20 @@ def main(argv=None) -> None:
     if a.json:
         print(json.dumps(results if a.compare else results[0], indent=2))
     else:
-        print("\n\n".join(format_report(m) + (format_ppa(m["ppa"]) if "ppa" in m else "") for m in results))
+        print("\n\n".join(format_report(m) + (format_agent(m["agent"]) if "agent" in m else "")
+                             + (format_ppa(m["ppa"]) if "ppa" in m else "") for m in results))
+
+
+def format_agent(g: dict) -> str:
+    """Per-task metrics of an agent workload (agent_metrics.py; retries and prices are labelled assumptions)."""
+    def row(name, d, fmt="{:10.1f}"):
+        return f"\n  {name:<22}" + "".join(fmt.format(d[k]) for k in ("p50", "p95", "p99", "mean"))
+    return (f"\n\nagent tasks   {g['tasks_succeeded']}/{g['tasks']} succeeded (parse-failure model: an assumption)"
+            f"\n  {'':<22}{'p50':>10}{'p95':>10}{'p99':>10}{'mean':>10}"
+            + row("latency (s)", g["latency_s"]) + row("  model (s)", g["model_s"]) + row("  queue (s)", g["queue_s"])
+            + row("  tool wait (s)", g["tool_s"]) + row("steps", g["steps"], "{:10.0f}")
+            + row("output tokens", g["tokens_out"], "{:10.0f}") + row("energy (kJ)", {k: v / 1e3 for k, v in g["energy_j"].items()})
+            + f"\n  cost per successful task ${g['usd_per_successful_task']:.4f} at an illustrative $3.00 per device-hour")
 
 
 def format_ppa(p: dict) -> str:

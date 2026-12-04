@@ -307,6 +307,11 @@ class Accelerator:
     # (a LINKS key) carries tensor-, pipeline- and expert-parallel traffic inside an instance.
     native_formats: tuple = ()
     scale_up: str = "nvlink4"
+    # Brief INV-02: a second, faster memory level on the chip (0 = none: every other device). ``mem_bw`` / ``pj_per_byte``
+    # describe the DRAM or HBM beyond it and ``mem_capacity`` is the total of both levels. See ``CostModel._split``.
+    sram_bytes: float = 0.0
+    sram_bw: float = 0.0       # bytes/s
+    sram_pj_per_byte: float = 0.0
 
     def format_speedup(self, fmt: str) -> float | None:
         """The compute-rate multiple of a compute format: 1.0 for BF16, None if the device has no such units."""
@@ -346,8 +351,31 @@ B200 = Accelerator("B200", peak_flops=2250 * TB, mem_bw=8 * TB, mem_capacity=180
 # a scale-up domain, on any device (see results.md section 28).
 GB200 = replace(B200, name="GB200", peak_flops=2500 * TB, mem_capacity=186 * GB, tdp_w=1200.0)
 
+# Brief INV-02. A generic SRAM-heavy inference ASIC, ILLUSTRATIVE: no product, every number below is a stated rule
+# applied to a published or CACTI figure, pinned in tests/test_agentic.py (the sources and the rules are in
+# examples/results.md section 29 and README.md).
+#   SRAM capacity: half of an 800 mm2 die at 7 nm (400 mm2) over a 6T cell of 0.027 um2 at 50% array efficiency
+#       = 7.4e9 bits, about 1 GiB.
+#   SRAM bandwidth: CACTI 7.0, 22 nm, itrs-hp, 1 MiB RAM macro with a 512-bit port: 64 B per 1.62 ns cycle, so a
+#       GiB of 1,024 macros delivers 40 TB/s (no credit taken for 7 nm being faster than 22 nm).
+#   SRAM energy: INV-05's 7 nm large-macro read, 0.273 pJ/bit (range 0.146 to 0.495), results/investigation/
+#       inv05_node_energy.json of the Inference Architecture Lab; CACTI 22 nm gives 0.218 pJ/bit (512-bit port).
+#   Compute: the dynamic power budget (300 W) over the chip-level energy per FLOP, 0.28 pJ (INV-05's 7 nm whole-chip
+#       anchor, 0.559 pJ per FP8 MAC), 1.07 PFLOP/s, rounded down to 1,000 TFLOP/s dense BF16; FP8 and INT8 at 2x.
+#   HBM: one-sixth of an H200's (141 GB, 4.8 TB/s: 23.5 GB, 0.8 TB/s: one stack), 45 pJ/byte as the repo's B200.
+#   Board limit 400 W; static power 60 W (14% of it, the ratio of the repo's H100 and B200 presets). CACTI's 22 nm
+#   leakage spans 0.25 mW per MiB (low-standby-power cells) to 296 mW per MiB (high-performance), so this is the least
+#   certain number here.
+SRAM_ASIC = Accelerator("SRAM-ASIC (illustrative)", peak_flops=1000 * TB, mem_bw=0.8 * TB,
+                        mem_capacity=23.5 * GB + 2 ** 30, tdp_w=400.0, idle_w=60.0, pj_per_flop=0.28, pj_per_byte=45.0,
+                        native_formats=(("fp8", 2.0), ("int8", 2.0)), scale_up="nvlink5",
+                        sram_bytes=2 ** 30, sram_bw=40 * TB, sram_pj_per_byte=0.273 * 8)
+
 ACCELERATORS = {"h100": H100_SXM, "a100": A100_SXM, "a100-40g": A100_40G, "h200": H200_SXM, "b200": B200,
                 "gb200": GB200}
+# Every device the CLI and the sweeps accept. ``ACCELERATORS`` stays the set the JavaScript port also has (a test pins
+# the two equal); the SRAM-heavy ASIC is Python only.
+DEVICE_PRESETS = {**ACCELERATORS, "sram-asic": SRAM_ASIC}
 
 
 @dataclass(frozen=True)
@@ -519,6 +547,34 @@ class CostModel:
     draft: ModelSpec | None = None
     draft_resident_bytes: float = 0.0
 
+    def __post_init__(self):
+        if self.device.sram_bytes and (self.parallel is not None or self.model.is_ced):
+            raise ValueError(f"{self.device.name}: the two-tier SRAM/DRAM memory is modelled without parallelism and "
+                             f"without CED (an instance of n devices is one bigger device)")
+
+    @cached_property
+    def tiered(self) -> bool:
+        return self.device.sram_bytes > 0
+
+    @cached_property
+    def sram_rate(self) -> float:
+        return self.device.sram_bw * self.device.bw_eff * self.n_devices
+
+    @cached_property
+    def sram_j(self) -> float:
+        return self.device.sram_pj_per_byte * 1e-12
+
+    def _split(self, wbytes: float, nbytes: float) -> tuple[float, float]:
+        """Bytes served from the SRAM and from the DRAM in a step that reads ``wbytes`` of weights and ``nbytes`` in all
+        (the rest is KV). The weights fill the SRAM first, so the same share of every pass over them comes from it; the
+        SRAM left over holds the hottest KV, as much of a step's KV traffic as fits. Static placement: no migration, no
+        caching policy (illustrative)."""
+        cap = self.device.sram_bytes * self.n_devices
+        total_w = self.resident_weight_bytes
+        w_res = min(total_w, cap)
+        from_sram = wbytes * (w_res / total_w) + min(nbytes - wbytes, cap - w_res)
+        return from_sram, nbytes - from_sram
+
     @cached_property
     def encoder_only(self) -> bool:
         m = self.model
@@ -601,7 +657,7 @@ class CostModel:
         t, ec, em, bound = self.step_time_raw(flops, nbytes)
         return t + self.step_overhead, ec, em, bound
 
-    def step_time_raw(self, flops: float, nbytes: float) -> tuple[float, float, float, str]:
+    def step_time_raw(self, flops: float, nbytes: float, tiers=None) -> tuple[float, float, float, str]:
         """Time and energy of one step under a simple DVFS model (no per-step overhead).
 
         The compute clock runs at a fraction ``s`` of nominal (memory is unaffected).
@@ -619,8 +675,12 @@ class CostModel:
         Returns (seconds, compute joules, memory joules, bound) where bound is
         "compute", "memory" or "power".
         """
-        tc, tm = flops / self.flops_rate, nbytes / self.byte_rate
-        ec, em = flops * self.joules_per_flop, nbytes * self.joules_per_byte
+        if tiers is None:
+            tc, tm = flops / self.flops_rate, nbytes / self.byte_rate
+            ec, em = flops * self.joules_per_flop, nbytes * self.joules_per_byte
+        else:                                 # two memory levels (brief INV-02): the two read in parallel
+            tc, tm = flops / self.flops_rate, max(tiers[0] / self.sram_rate, tiers[1] / self.byte_rate)
+            ec, em = flops * self.joules_per_flop, tiers[0] * self.sram_j + tiers[1] * self.joules_per_byte
         s = max(self.s_min, tc / tm) if (self.dvfs and tc < tm) else 1.0
         bound = "compute" if tc >= tm else "memory"
         budget = self.dynamic_budget_w
@@ -643,8 +703,8 @@ class CostModel:
             t = (ec + em) / budget
         return t, ec, em, bound
 
-    def _time(self, flops: float, nbytes: float) -> StepCost:
-        t, ec, em, bound = self.step_time_raw(flops, nbytes)
+    def _time(self, flops: float, nbytes: float, wbytes: float | None = None) -> StepCost:
+        t, ec, em, bound = self.step_time_raw(flops, nbytes, self._split(wbytes, nbytes) if self.tiered else None)
         return StepCost(flops, nbytes, t + self.step_overhead, bound, ec + em, ec, em)
 
     def prefill(self, prompt_lens: list[int]) -> StepCost:
@@ -664,8 +724,9 @@ class CostModel:
         flops += sum(2 * m.n_layers * m.d_model * s * (s + 1) for s in prompt_lens)
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), tokens * m.kv_bytes_per_token, tokens)
-        nbytes = m.weight_bytes_read(tokens) + tokens * m.kv_bytes_per_token
-        return self._time(flops, nbytes)
+        wb = m.weight_bytes_read(tokens)
+        nbytes = wb + tokens * m.kv_bytes_per_token
+        return self._time(flops, nbytes, wb)
 
     def _prefill_ced(self, prompt_lens: list[int], tokens: int) -> StepCost:
         """CED prefill (arXiv:2609.19969 section 2.2). Every prompt token runs the E encoder
@@ -721,8 +782,9 @@ class CostModel:
         flops = 2 * m.matmul_params * batch + 4 * m.n_layers * m.d_model * (ctx + batch)
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(batch), (ctx + batch) * m.kv_bytes_per_token, batch)
-        nbytes = m.weight_bytes_read(batch) + (ctx + batch) * m.kv_bytes_per_token
-        return self._time(flops, nbytes)
+        wb = m.weight_bytes_read(batch)
+        nbytes = wb + (ctx + batch) * m.kv_bytes_per_token
+        return self._time(flops, nbytes, wb)
 
     def step_mixed(self, ctx: int, batch: int, chunks) -> StepCost:
         """One forward pass that mixes ``batch`` decode rows over ``ctx`` cached positions (as
@@ -748,7 +810,8 @@ class CostModel:
             kv += p0 + c
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens)
-        return self._time(flops, m.weight_bytes_read(tokens) + kv * m.kv_bytes_per_token)
+        wb = m.weight_bytes_read(tokens)
+        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb)
 
     def step_spec(self, ctx: int, batch: int, c: int, chunks=()) -> StepCost:
         """The target's verify pass of speculative decoding (brief 20A2): ``batch`` rows each run ``c`` = gamma + 1
@@ -769,7 +832,8 @@ class CostModel:
             kv += p0 + cc
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens)
-        return self._time(flops, m.weight_bytes_read(tokens) + kv * m.kv_bytes_per_token)
+        wb = m.weight_bytes_read(tokens)
+        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb)
 
     @cached_property
     def stage(self) -> "CostModel":

@@ -55,6 +55,21 @@ class Request:
     swapped_units: int = field(default=0, repr=False)
     # Speculative decoding (brief 20A2): this request's acceptance-draw generator state (None until first used)
     rng: int | None = field(default=None, repr=False)
+    # Agent sessions (brief INV-02; every field is inert at its default, so a workload without them runs as before).
+    # ``task`` names the session (parent agent and its sub-agents), ``agent`` the agent inside it (0 = parent) and
+    # ``step`` the model call within that agent. ``structured`` marks a step whose output is a masked tool call.
+    # ``spawn_of``: a sub-agent's first step is released when request ``spawn_of`` (the parent's spawning step)
+    # finishes; ``after_all``: a step that also waits for the last steps of its sub-agents (a join), on top of
+    # ``after`` + ``think``. ``energy_j`` / ``dev_s``: dynamic joules and device-seconds attributed to the request
+    # (filled only when the simulation tracks them).
+    task: int | None = field(default=None, repr=False)
+    agent: int = field(default=0, repr=False)
+    step: int = field(default=0, repr=False)
+    structured: bool = field(default=False, repr=False)
+    spawn_of: int | None = field(default=None, repr=False)
+    after_all: tuple = field(default=(), repr=False)
+    energy_j: float = field(default=0.0, repr=False)
+    dev_s: float = field(default=0.0, repr=False)
 
     # ── derived latencies ────────────────────────────────────────────────
     @property
@@ -167,6 +182,71 @@ def chat_sessions(rate: float, n: int, prompt: LengthDist, output: LengthDist, s
     return reqs
 
 
+def agent_sessions(tasks: list[dict], rate: float, n_tasks: int, seed: int = 0, *, system_variants: int = 1,
+                   wait_scale: float = 1.0) -> list[Request]:
+    """``n_tasks`` agent sessions replayed from INV-01 trace tasks (``model/agent_traces.py`` JSONL; one dict per task).
+
+    Sessions start as a Poisson process at ``rate`` per second and take the trace's parent tasks in order, cycling;
+    a parent's sub-agents are the tasks that name it as ``parent``. Every step is one request. A step's prompt is the
+    context before it (``prefix_reused_tokens``: the shared system prompt and tool definitions, then every earlier
+    step's new input and output) plus its ``new_input_tokens`` (the tool result appended); its ``output_tokens`` is
+    the reply; ``structured`` marks a masked tool call. The prefix chain is (shared system segment, step 0, step 1,
+    ...), so prefix caching and the tool-wait KV policies see exactly what a real session would reuse.
+
+    A step ends in a tool wait of ``tool_wait_ms`` x ``wait_scale``: the next step is released that long after this one
+    finishes (``after`` / ``think``; the session holds no request meanwhile). A sub-agent forked after parent step k
+    starts when step k finishes, with the parent's chain up to and including step k as its prefix, and runs its own
+    steps and waits; the parent's step k+1 is released when both its own tool wait is over and every sub-agent's last
+    step has finished (``after_all``: a join; the wait and the sub-agents run concurrently, so a long sub-agent run
+    stretches the task). ``system_variants`` distinct system prompts (the trace's length each) are chosen uniformly.
+    """
+    parents = [t for t in tasks if t.get("parent") is None]
+    if not parents:
+        raise ValueError("agent_sessions needs at least one parent task")
+    kids: dict[int, list[dict]] = {}
+    for t in tasks:
+        if t.get("parent") is not None:
+            kids.setdefault(t["parent"], []).append(t)
+    rng = random.Random(seed)
+    t0, reqs = 0.0, []
+
+    def run_agent(task, sid, agent_no, chain, hist, spawn_rid):
+        """Append one agent's steps; returns (first rid, last rid). ``chain`` / ``hist``: the prefix and its tokens."""
+        prev, first, prev_wait = None, None, 0.0
+        forks: dict[int, list[dict]] = {}
+        for c in kids.get(task["task"], ()):
+            forks.setdefault(c["fork_step"], []).append(c)
+        join: tuple = ()
+        for k, st in enumerate(task["steps"]):
+            new, out = st["new_input_tokens"], st["output_tokens"]
+            r = Request(len(reqs), 0.0, hist + new, out, prefix=chain, emit_key=f"a{sid}.{agent_no}.{k}", after=prev,
+                        think=prev_wait * wait_scale if prev is not None else 0.0, task=sid, agent=agent_no, step=k,
+                        structured=bool(st["structured"]), spawn_of=spawn_rid if prev is None else None,
+                        after_all=join)
+            reqs.append(r)
+            if first is None:
+                first = r.rid
+            chain = chain + ((r.emit_key, new + out),)
+            hist += new + out
+            prev, prev_wait, join = r.rid, st["tool_wait_ms"] / 1000.0, ()
+            if k in forks:                        # sub-agents spawned by this step's tool call
+                lasts = []
+                for j, c in enumerate(forks[k]):
+                    _, last = run_agent(c, sid, agent_no * 100 + j + 1, chain, hist, r.rid)
+                    lasts.append(last)
+                join = tuple(lasts)
+        return first, prev
+
+    for sid in range(n_tasks):
+        t0 += rng.expovariate(rate)
+        task = parents[sid % len(parents)]
+        shared = task["shared_prefix_tokens"]
+        sys_seg = ((f"asys{rng.randrange(system_variants)}", shared),) if shared else ()
+        first, _ = run_agent(task, sid, 0, sys_seg, shared, None)
+        reqs[first].arrival = t0
+    return reqs
+
+
 def _extras(r: Request) -> dict:
     return {"chain": [list(c) for c in r.prefix], "emit": r.emit_key, "after": r.after, "think": r.think}
 
@@ -257,4 +337,59 @@ WORKLOADS = {w.key: w for w in (
                   "prompt. People minimise the silence between turns (Stivers et al., PNAS 2009, "
                   "doi:10.1073/pnas.0903616106), so the first token gets 300 ms and the stream 25 ms a token to keep "
                   "speech synthesis fed (our choice)."),
+)}
+
+
+# ─────────────────────────────────────────────── agent workloads (brief INV-02) ──
+DATA = Path(__file__).parent / "data"
+
+
+@dataclass(frozen=True)
+class AgentPreset:
+    """A named agent workload: INV-01 trace tasks (a JSONL file in ``data/``, written by ``model/agent_traces.py`` of
+    the Inference Architecture Lab; the generating command and commit are in ``data/agent_traces.meta.json``), the SLOs
+    each model call is judged by, and the tool-structure flag. ``generate(rate, n)`` takes ``rate`` sessions per second
+    and ``n`` sessions (not requests: a session is tens of steps)."""
+
+    key: str
+    label: str
+    trace_file: str
+    ttft_slo: float
+    tpot_slo: float
+    system_variants: int = 1
+    rationale: str = ""
+    # Which fraction of steps is structured is the trace's own (``structured`` per step); these two are the sweep's knobs.
+    structured_all: bool = False       # force every step to be a structured (masked) call
+    wait_scale: float = 1.0            # scale every tool wait
+
+    def tasks(self) -> list[dict]:
+        return [json.loads(line) for line in (DATA / self.trace_file).read_text().splitlines() if line.strip()]
+
+    def generate(self, rate: float, n: int, seed: int = 0, *, tasks: list[dict] | None = None) -> list[Request]:
+        reqs = agent_sessions(tasks if tasks is not None else self.tasks(), rate, n, seed,
+                              system_variants=self.system_variants, wait_scale=self.wait_scale)
+        if self.structured_all:
+            for r in reqs:
+                r.structured = True
+        return reqs
+
+
+AGENT_WORKLOADS = {w.key: w for w in (
+    AgentPreset(
+        "agent", "Agent (INV-01 realistic trace preset)", "agent_trace_realistic.jsonl", ttft_slo=2.0, tpot_slo=0.03,
+        rationale="INV-01's `realistic` generator: about 50 tool-calling steps per session (Manus, 'Context Engineering "
+                  "for AI Agents', manus.im/blog, 2025), a 6,000-token system prompt and tool definitions shared by "
+                  "every session, tool results of a few hundred to thousands of tokens appended each step, lognormal "
+                  "tool waits (median 1.5 s), 5% of steps spawning three sub-agents that share the parent's prefix; "
+                  "everything but the step count is an assumption (model/agent_traces.py). SLOs are assumptions: 2 s "
+                  "to the first token of each call (its context is mostly cached) and 30 ms a token (33 tokens/s), "
+                  "chosen so a call does not dominate a 1.5 s tool wait; DistServe's chatbot SLOs (arXiv:2401.09670, "
+                  "Table 1) are the nearest published figures, for people."),
+    AgentPreset(
+        "agent-measured", "Agent (measured trace statistics, interactive class)", "agent_trace_measured.jsonl",
+        ttft_slo=2.0, tpot_slo=0.03,
+        rationale="The same generator driven by the `interactive` class of results/investigation/inv03_trace_stats.json "
+                  "(INV-03): lognormal fits to one author's own agent sessions on one provider, so the lengths, the "
+                  "tool waits and the cached share (98.5% of later-step input read from cache) are one person's "
+                  "workload, not a population. Same SLOs as `agent` (assumptions)."),
 )}

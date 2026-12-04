@@ -108,7 +108,7 @@ def summarise(res: SimResult) -> dict:
                     "achieved_GBps": res.link.bytes / res.horizon / 1e9},
         "efficiency": {i.name: {
             "mfu": i.flops / (res.horizon * i.cost.device.peak_flops * i.cost.n_devices),
-            "mbu": i.bytes / (res.horizon * i.cost.device.mem_bw * i.cost.n_devices),
+            "mbu": i.bytes / (res.horizon * (i.cost.device.mem_bw + i.cost.device.sram_bw) * i.cost.n_devices),
             "mean_batch": i.batch_sum / i.steps if i.steps else 0.0,
             "steps": i.steps} for i in res.instances},
         "compute_bound_fraction": {i.name: (i.compute_bound_time / i.busy if i.busy else 0.0)
@@ -168,6 +168,15 @@ def scheduler_report(res: SimResult) -> dict:
                                "prompt_tokens": prompt,
                                "evicted_tokens": sum(i.cache.evicted_tokens for i in cached),
                                "cached_tokens_end": sum(i.cache.cached_tokens for i in cached)}
+    if cfg.tool_wait_kv != "discard":
+        counts = {k: sum(i.tw_counts[k] for i in insts) for k in ("keep", "swap", "discard")}
+        busy_units = sum(i.park_area for i in insts)
+        out["tool_wait_kv"] = {"policy": cfg.tool_wait_kv, "waits": counts,
+                               "resumed_tokens": sum(i.resumed_tokens for i in insts),
+                               "kept_contexts_dropped": sum(i.park_drops for i in insts),
+                               "dropped_tokens": sum(i.park_drop_tokens for i in insts),
+                               "mean_parked_kv_frac": busy_units / sum(i.busy * i.kv_cap for i in insts)
+                               if busy else 0.0}
     sp = cfg.speculative
     if sp is not None:
         from .speculative import expected_tokens
@@ -298,6 +307,11 @@ def format_report(m: dict) -> str:
             lines.append(f"speculative  {c['draft']} draft, gamma {c['gamma']}, alpha {c['alpha']}: "
                          f"{c['tokens_per_verify']:.2f} tokens per verify (closed form {c['closed_form']:.2f}), "
                          f"draft {100 * c['draft_time_frac']:.0f}% of busy time")
+        if "tool_wait_kv" in s:
+            c = s["tool_wait_kv"]
+            lines.append(f"tool waits   KV {c['policy']}: " + ", ".join(f"{v} {k}" for k, v in c["waits"].items() if v)
+                         + f"; {c['resumed_tokens']:,} context tokens resumed from parked KV, "
+                         f"{c['kept_contexts_dropped']} kept contexts dropped for room")
         if "prefix_cache" in s:
             c = s["prefix_cache"]
             lines.append(f"prefix cache hit rate {100 * c['hit_rate']:.1f}% of {c['prompt_tokens']:,} prompt tokens, "

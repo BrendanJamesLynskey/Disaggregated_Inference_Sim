@@ -96,13 +96,21 @@ class SimConfig:
     kv_format: str = "bf16"
     compute_format: str = "bf16"
     speculative: Speculative | None = None
+    # Brief INV-02: what happens to a session's KV cache while it waits for a tool (colocated, scheduled instances).
+    # "discard": freed (partly restored from the prefix cache if that is on), the behaviour before this option; "keep":
+    # pinned in device memory; "swap": parked in host memory over ``host_link`` and brought back on resume; "adaptive":
+    # chosen per wait by expected cost (InferCept, arXiv:2402.01869). ``tool_wait_estimate`` is the mean wait, in
+    # seconds, that "adaptive" assumes (it never sees the wait it is about to make).
+    tool_wait_kv: str = "discard"
+    tool_wait_estimate: float = 2.0
 
     @property
     def scheduled(self) -> bool:
         """True when any lever that needs the scheduled instances is on: brief 20A1's, or speculative decoding
         (inert settings such as the block size alone are not)."""
         return (self.batch_policy != "prefill-priority" or self.max_num_batched_tokens is not None
-                or self.kv_policy != "oracle" or self.prefix_caching or self.speculative is not None)
+                or self.kv_policy != "oracle" or self.prefix_caching or self.speculative is not None
+                or self.tool_wait_kv != "discard")
 
     def parallel_for(self, role: str) -> Parallel | None:
         own = {"prefill": self.prefill_parallel, "decode": self.decode_parallel}.get(role)
@@ -122,6 +130,8 @@ class SimConfig:
             parts.append(f"kv_policy={self.kv_policy}")
         if self.prefix_caching:
             parts.append("prefix_caching")
+        if self.tool_wait_kv != "discard":
+            parts.append(f"tool_wait_kv={self.tool_wait_kv}")
         for k in ("parallel", "prefill_parallel", "decode_parallel", "speculative"):
             if getattr(self, k) is not None:
                 parts.append(f"{k}={getattr(self, k)}")
@@ -515,6 +525,7 @@ class ColocatedInstance(Instance):
 
 
 # ─────────────────────────────────────────────── brief 20A1: levers ──
+TOOL_WAIT_KV = ("discard", "keep", "swap", "adaptive")
 BATCH_POLICIES = ("prefill-priority", "decode-priority", "chunked")
 KV_POLICIES = ("oracle", "pow2", "max", "paged")
 
@@ -597,6 +608,17 @@ class PrefixCache:
         return sum(n.tokens for n in self.nodes.values())
 
 
+class _Park:
+    """A finished step's KV cache, kept for the same session's next step (brief INV-02, ``tool_wait_kv``): its private
+    units (on the device, or in host memory), the cached segments it keeps pinned, and the context tokens it covers."""
+
+    __slots__ = ("units", "nodes", "tokens", "covered", "where", "since")
+
+    def __init__(self, units, nodes, tokens, covered, where, since):
+        self.units, self.nodes, self.tokens, self.covered, self.where, self.since = (
+            units, nodes, tokens, covered, where, since)
+
+
 class ScheduledInstance(Instance):
     """A colocated instance with the brief-20A1 levers (used only when ``SimConfig.scheduled``).
 
@@ -630,6 +652,16 @@ class ScheduledInstance(Instance):
     run plus one token, drawn per request (``speculative.draw_accepted``). Prefill steps also run the draft's
     prefill. Paged rows grow by up to gamma + 1 tokens a step; in chunked mode a row counts gamma + 1 tokens of the
     budget. The tokens of one verify pass arrive together: the first ITL is the step, the rest 0.
+
+    Tool waits (brief INV-02, ``SimConfig.tool_wait_kv``; colocated mode): when a step that a session's next step
+    follows (``Simulation.successor``) finishes, its KV cache is "discard"ed (freed; with prefix caching its segment
+    stays cached and evictable, as before this option), "keep"t (pinned: ``units`` stay allocated and count against
+    capacity), "swap"ped (copied to host memory over ``host_link``, the transfer added to the next step as for swap
+    preemption, and back on resume) or, "adaptive", given the cheapest of the three by the waste estimate of
+    ``choose_park``. The next step is routed to the instance that holds its parked KV, prefills only its new tokens
+    after it, and a parked context is never lost without a trace: if the device runs out of room, ``room`` drops the
+    oldest kept contexts (counted in ``park_drops``), which then recompute as under "discard". Host memory is
+    assumed unlimited.
     """
 
     role = "colocated"
@@ -657,6 +689,13 @@ class ScheduledInstance(Instance):
         self.cache = PrefixCache() if cfg.prefix_caching else None
         self.swapped: list[Request] = []
         self.swap_t = 0.0                       # host-link seconds owed by the next step
+        self.twk = cfg.tool_wait_kv
+        self.parked: dict[int, _Park] = {}      # predecessor rid -> its parked KV (tool_wait_kv keep / swap / adaptive)
+        self.tw_counts = {"keep": 0, "swap": 0, "discard": 0}
+        self.park_drops = 0                     # kept contexts dropped to make room
+        self.park_drop_tokens = 0
+        self.resumed_tokens = 0                 # context tokens found parked when a step resumed
+        self.park_area = 0.0                    # integral of device KV units held by parks over time
         # statistics
         self.preemptions = 0
         self.recompute_tokens = 0
@@ -700,12 +739,44 @@ class ScheduledInstance(Instance):
             return max(cfg.max_seq_len, r.prompt_len + r.output_len) - hit
         return r.prompt_len - hit + r.output_len
 
-    def room(self, need: int) -> bool:
-        """Free ``need`` units, evicting cached segments if that is what it takes."""
+    def room(self, need: int, protect: int | None = None) -> bool:
+        """Free ``need`` units, evicting cached segments if that is what it takes, then (tool-wait parks) dropping
+        the oldest kept contexts except ``protect``'s, when that frees enough."""
         short = self.kv_used + need - self.kv_cap
         if short > 0 and self.cache is not None:
             self.kv_used -= self.cache.evict(short)
+        if self.parked and self.kv_used + need > self.kv_cap:
+            keys = [k for k in sorted(self.parked, key=lambda k: self.parked[k].since)
+                    if self.parked[k].where == "device" and k != protect]
+            if self.droppable_units(keys) >= self.kv_used + need - self.kv_cap:
+                for k in keys:
+                    self.drop_park(k)
+                    if self.cache is not None and self.kv_used + need > self.kv_cap:
+                        self.kv_used -= self.cache.evict(self.kv_used + need - self.kv_cap)
+                    if self.kv_used + need <= self.kv_cap:
+                        break
         return self.kv_used + need <= self.kv_cap
+
+    def droppable_units(self, keys: list) -> int:
+        """Units that dropping the parks ``keys`` would let go of: their private units, and the cached segments only
+        they pin (those become evictable)."""
+        units, pins = 0, {}
+        for k in keys:
+            pk = self.parked[k]
+            units += pk.units
+            for n in pk.nodes:
+                pins[n] = pins.get(n, 0) + 1
+        return units + sum(n.units for n, c in pins.items() if n.refs == c)
+
+    def drop_park(self, key: int) -> None:
+        """Give a kept context up: free its units and unpin its segments (the session recomputes on resume)."""
+        pk = self.parked.pop(key)
+        self.kv_used -= pk.units
+        now = self.env.now
+        for n in pk.nodes:
+            self.cache.unref(n, now)
+        self.park_drops += 1
+        self.park_drop_tokens += pk.tokens
 
     def set_alloc(self, r: Request, units: int) -> None:
         self.kv_used += units - r.alloc
@@ -737,18 +808,39 @@ class ScheduledInstance(Instance):
         r = self.queue[0]
         if r.target == 0:
             r.target = r.prompt_len
-        nodes, hit = self.lookup(r)
-        need = self.admit_need(r, hit)
+        pk = self.parked.get(r.after) if (self.parked and r.after is not None) else None
+        if pk is not None:                    # a parked context: its segments are pinned already
+            nodes, hit, base = pk.nodes, pk.tokens, pk.covered
+        else:
+            nodes, hit = self.lookup(r)
+            base = hit
+        need = self.admit_need(r, base)
         now = self.env.now
-        for n in nodes:                       # pin the hits first, so making room cannot evict them
-            self.cache.ref(n, now)
-        if not self.room(need + self.watermark):
-            for n in nodes:
-                self.cache.unref(n, now)
+        held = pk.units if (pk is not None and pk.where == "device") else 0
+        if pk is None:
+            for n in nodes:                   # pin the hits first, so making room cannot evict them
+                self.cache.ref(n, now)
+        if not self.room(need - held + self.watermark, r.after if pk is not None else None):
+            if pk is None:
+                for n in nodes:
+                    self.cache.unref(n, now)
             return None
         self.queue.popleft()
-        r.nodes, r.covered = nodes, hit
-        r.alloc = 0
+        r.nodes, r.covered = nodes, base
+        r.alloc = held
+        if pk is not None:
+            del self.parked[r.after]
+            self.resumed_tokens += pk.tokens
+            if pk.where == "host":            # bring it back over the host link
+                host = self.sim.cfg.host_link
+                nbytes = pk.units * self.blk * self.kv_tok_bytes
+                t = pk.units * host.latency + nbytes / host.bandwidth
+                self.swap_t += t
+                self.swap_time += t
+                self.swap_in_bytes += nbytes
+                j = nbytes * 8 * host.pj_per_bit * 1e-12
+                self.swap_j += j
+                r.energy_j += j
         self.set_alloc(r, need)
         r.done_prompt = hit
         r.base_out = r.tokens_out
@@ -870,9 +962,57 @@ class ScheduledInstance(Instance):
 
     # ── steps ──
     def finish_row(self, r: Request) -> None:
+        if self.twk != "discard" and r.rid in self.sim.successor and r.alloc > 0:
+            how = self.choose_park(r)
+            self.tw_counts[how] += 1
+            if how != "discard":
+                self.park(r, how)
+                self.sim.finish(r)
+                return
         self.emit(r)
         self.release(r)
         self.sim.finish(r)
+
+    def choose_park(self, r: Request) -> str:
+        """What to do with the KV of a step whose session is about to wait for a tool. "adaptive" prices each option
+        in token-seconds of device KV memory lost, InferCept's waste (arXiv:2402.01869): keeping holds the context's
+        private tokens for the expected wait; swapping out and back, or recomputing, stalls the step and so everything
+        resident (the other rows' tokens and this context's own). Ties go to keep, then swap."""
+        if self.twk != "adaptive":
+            return self.twk
+        cfg = self.sim.cfg
+        priv = r.prompt_len + r.output_len - r.covered
+        others = sum(x.prompt_len + x.tokens_out for x in self.running if x is not r)
+        host = cfg.host_link
+        nbytes = r.alloc * self.blk * self.kv_tok_bytes
+        t_swap = 2 * (r.alloc * host.latency + nbytes / host.bandwidth)
+        t_recompute = self.cost.step_mixed(0, 0, [(r.covered, priv, True)]).time
+        waste = {"keep": priv * cfg.tool_wait_estimate, "swap": t_swap * (others + priv),
+                 "discard": t_recompute * (others + priv)}
+        return min(waste, key=waste.get)
+
+    def park(self, r: Request, how: str) -> None:
+        """Hold ``r``'s KV for its session's next step, on the device or in host memory."""
+        pk = _Park(r.alloc, r.nodes, r.prompt_len + r.output_len, r.covered, "device", self.env.now)
+        r.nodes, r.alloc, r.covered = [], 0, 0
+        if how == "swap":                         # the whole context goes to host memory, cached segments included
+            now = self.env.now
+            self.kv_used -= pk.units
+            for n in pk.nodes:                    # (those stay cached on the device, unpinned and evictable)
+                pk.units += n.units
+                self.cache.unref(n, now)
+            pk.nodes, pk.covered = [], 0
+            host = self.sim.cfg.host_link
+            nbytes = pk.units * self.blk * self.kv_tok_bytes
+            t = pk.units * host.latency + nbytes / host.bandwidth
+            self.swap_t += t
+            self.swap_time += t
+            self.swap_out_bytes += nbytes
+            j = nbytes * 8 * host.pj_per_bit * 1e-12
+            self.swap_j += j
+            r.energy_j += j
+            pk.where = "host"
+        self.parked[r.rid] = pk
 
     def prefill_done(self, r: Request) -> None:
         """The last chunk of r's (re)prefill ran: cache its segments, emit a token, maybe finish."""
@@ -895,15 +1035,23 @@ class ScheduledInstance(Instance):
         for r in self.running:
             tok += r.done_prompt - r.covered + r.tokens_out - r.base_out
             alloc += r.alloc
+        if self.parked:
+            self.park_area += dt * sum(p.units for p in self.parked.values() if p.where == "device")
         self.run_area += dt * len(self.running)
         self.tok_area += dt * tok
         self.alloc_area += dt * (alloc * self.blk)
 
-    def sched_step(self, cost, label: str, batch: int):
+    def sched_step(self, cost, label: str, batch: int, rows=None):
         if self.swap_t:
             cost = replace(cost, time=cost.time + self.swap_t)
             self.swap_t = 0.0
         self.account(cost.time)
+        if rows:                              # agent sessions: share the step's dynamic energy and device-seconds
+            total = sum(w for _, w in rows)
+            ds = cost.time * self.cost.n_devices
+            for x, w in rows:
+                x.energy_j += cost.energy * w / total
+                x.dev_s += ds * w / total
         yield from self.step("step", cost, label, batch)
 
     def admit_prompts(self) -> list[Request]:
@@ -924,6 +1072,8 @@ class ScheduledInstance(Instance):
     def lookup_hit(self, r: Request) -> int:
         if r.target == 0:
             r.target = r.prompt_len
+        if self.parked and r.after in self.parked:
+            return self.parked[r.after].tokens
         return self.lookup(r)[1]
 
     def prefill_batch(self, batch: list[Request]):
@@ -933,7 +1083,8 @@ class ScheduledInstance(Instance):
         self.recompute_tokens += sum(c for r, (_, c, _) in zip(batch, chunks) if r.tokens_out)
         cost = self.cost.step_mixed(0, 0, chunks) if self.spec is None else self.spec_cost(0, 0, chunks)
         cost = self.finish_cost(cost, batch)
-        yield from self.sched_step(cost, f"prefill n={len(batch)} tok={tokens}", len(batch))
+        rows = [(r, r.target - r.done_prompt) for r in batch] if self.sim.attrib else None
+        yield from self.sched_step(cost, f"prefill n={len(batch)} tok={tokens}", len(batch), rows)
         for r in batch:
             r.done_prompt = r.target
             self.prefill_done(r)
@@ -945,7 +1096,9 @@ class ScheduledInstance(Instance):
         rows = list(self.running)
         ctx = sum(r.prompt_len + r.tokens_out for r in rows)
         cost = self.cost.decode_sum(ctx, len(rows)) if self.spec is None else self.spec_cost(ctx, len(rows), [])
-        yield from self.sched_step(cost, f"decode b={len(rows)}", len(rows))
+        w = 1 if self.spec is None else self.gamma + 1
+        yield from self.sched_step(cost, f"decode b={len(rows)}", len(rows),
+                                   [(r, w) for r in rows] if self.sim.attrib else None)
         self.after_decode(rows)
 
     def finish_cost(self, cost, finishing: list[Request]):
@@ -1033,7 +1186,11 @@ class ScheduledInstance(Instance):
         else:
             cost = self.spec_cost(ctx, len(dec), chunks)
         cost = self.finish_cost(cost, [r for r, c in part if r.done_prompt + c == r.target])
-        yield from self.sched_step(cost, f"step b={len(dec)} chunks={len(part)} tok={nt}", len(dec) + len(part))
+        rows = None
+        if self.sim.attrib:
+            w = 1 if self.spec is None else self.gamma + 1
+            rows = [(r, w) for r in dec] + [(r, c) for r, c in part]
+        yield from self.sched_step(cost, f"step b={len(dec)} chunks={len(part)} tok={nt}", len(dec) + len(part), rows)
         self.after_decode(dec)
         for r, c in part:
             r.done_prompt += c
@@ -1240,8 +1397,24 @@ class Simulation:
         self.samples: list[dict] = []
         # closed-loop sessions (Request.after): released when their predecessor finishes
         self.successor = {r.after: r for r in workload if r.after is not None}
-        self.roots = [r for r in workload if r.after is None] if self.successor else workload
-        if self.successor and cfg.fast_forward:
+        # agent sessions (brief INV-02): sub-agents released by a spawning step, and joins that wait for sub-agents
+        self.spawned: dict[int, list[Request]] = {}
+        self.joins: dict[int, list[Request]] = {}
+        self.pending: dict[int, int] = {}
+        self.dead: set[int] = set()
+        for r in workload:
+            if r.spawn_of is not None:
+                self.spawned.setdefault(r.spawn_of, []).append(r)
+            if r.after_all:
+                self.pending[r.rid] = len(r.after_all) + (1 if r.after is not None else 0)
+                for x in r.after_all:
+                    self.joins.setdefault(x, []).append(r)
+        self.agent = bool(self.spawned or self.pending) or any(r.task is not None for r in workload)
+        if self.spawned:
+            self.roots = [r for r in workload if r.after is None and r.spawn_of is None]
+        else:
+            self.roots = [r for r in workload if r.after is None] if self.successor else workload
+        if (self.successor or self.spawned) and cfg.fast_forward:
             raise ValueError("closed-loop sessions (Request.after) need exact finish times: not with fast_forward")
 
         if cfg.kv_compression is not None and cfg.mode != "disagg":
@@ -1252,6 +1425,7 @@ class Simulation:
         if ced_on_decode and cfg.fast_forward:
             raise ValueError("fast_forward does not model the CED replay step on decode")
         self.scheduled = cfg.scheduled
+        self.attrib = self.agent          # attribute each step's energy and device-seconds to its requests
         if self.scheduled:
             self.check_levers(cfg)
         if cfg.mode == "disagg" and self.scheduled:
@@ -1296,6 +1470,12 @@ class Simulation:
                              "would cross uncompressed)")
         if cfg.kv_block_size < 1 or (cfg.max_num_batched_tokens is not None and cfg.max_num_batched_tokens < 1):
             raise ValueError("kv_block_size and max_num_batched_tokens must be at least 1")
+        if cfg.tool_wait_kv not in TOOL_WAIT_KV:
+            raise ValueError(f"unknown tool_wait_kv {cfg.tool_wait_kv!r} (one of {', '.join(TOOL_WAIT_KV)})")
+        if cfg.tool_wait_kv != "discard" and cfg.mode != "colocated":
+            raise ValueError("tool_wait_kv keep, swap and adaptive park a session's KV on the instance that served it: "
+                             "colocated mode only (disaggregated pools discard it, or restore it from the prefill "
+                             "pool's prefix cache)")
         if cfg.prefix_caching and cfg.kv_policy == "paged" and cfg.preemption == "swap":
             raise ValueError("prefix caching with swap preemption is not modelled: use preemption='recompute'")
 
@@ -1403,7 +1583,16 @@ class Simulation:
             nxt = self.successor.get(r.rid)
             if nxt is not None:
                 ev = self.env.timeout(nxt.think)
-                ev.callbacks.append(lambda _e, x=nxt: self._release(x))
+                if nxt.rid in self.pending:       # a join: also waits for its sub-agents
+                    ev.callbacks.append(lambda _e, x=nxt: self._dependency_met(x))
+                else:
+                    ev.callbacks.append(lambda _e, x=nxt: self._release(x))
+        if self.agent:
+            for c in self.spawned.get(r.rid, ()):
+                ev = self.env.timeout(c.think)
+                ev.callbacks.append(lambda _e, x=c: self._release(x))
+            for j in self.joins.get(r.rid, ()):
+                self._dependency_met(j)
         if self.n_done + len(self.rejected) == len(self.requests):
             self.done.succeed()
 
@@ -1427,6 +1616,11 @@ class Simulation:
             if inst.full_need(r) > inst.kv_cap:
                 self._reject(r)
                 return
+            if r.after is not None and self.cfg.tool_wait_kv != "discard":    # KV parked by the previous step
+                for i in self.colocated:
+                    if r.after in i.parked:
+                        i.submit(r)
+                        return
             min(self.colocated, key=lambda i: i.load()).submit(r)
             return
         units = r.prompt_len + r.output_len
@@ -1446,15 +1640,37 @@ class Simulation:
         r.arrival = self.env.now
         self.arrive(r)
 
+    def _dependency_met(self, x: Request) -> None:
+        """One of the things a join waits for (its tool wait, a sub-agent's last step) is done."""
+        self.pending[x.rid] -= 1
+        if self.pending[x.rid] == 0 and x.rid not in self.dead:
+            self._release(x)
+
     def _reject(self, r: Request) -> None:
         self._population(-1)
         self.rejected.append(r)
-        nxt = self.successor.get(r.rid)
-        while nxt is not None:                # its later turns can never be sent
-            self.rejected.append(nxt)
-            nxt = self.successor.get(nxt.rid)
+        if self.agent:
+            self._reject_dependants(r)
+        else:
+            nxt = self.successor.get(r.rid)
+            while nxt is not None:                # its later turns can never be sent
+                self.rejected.append(nxt)
+                nxt = self.successor.get(nxt.rid)
         if self.n_done + len(self.rejected) == len(self.requests):
             self.done.succeed()
+
+    def _reject_dependants(self, r: Request) -> None:
+        """Everything that can now never be released: later steps, sub-agents it would spawn, steps that join it."""
+        stack = [r]
+        self.dead.add(r.rid)
+        while stack:
+            x = stack.pop()
+            deps = [self.successor.get(x.rid)] + self.spawned.get(x.rid, []) + self.joins.get(x.rid, [])
+            for d in deps:
+                if d is not None and d.rid not in self.dead:
+                    self.dead.add(d.rid)
+                    self.rejected.append(d)
+                    stack.append(d)
 
     def transfer(self, r: Request) -> tuple[float, float, float]:
         """(seconds, bytes on the link, link joules)."""
