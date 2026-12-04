@@ -26,6 +26,9 @@ Sections 19-21 (added 2026-10-06, brief 20A1) validate the simulator levers agai
 and chunked prefill (Sarathi-Serve, arXiv:2403.02310), paged KV and preemption (vLLM, arXiv:2309.06180) and prefix
 caching (SGLang, arXiv:2312.07104). ``--levers-from-json`` re-renders them from examples/results_levers.json.
 
+Section 29 (added 2026-12-04, brief INV-02) is rendered from examples/agentic.json, which only examples/agentic.py writes;
+``--agentic-only`` rewrites just that section of the current results.md. 
+
 Sections 23-25 (added 2026-10-06, brief 20A2): the levers in disaggregated pools, parallelism / MoE / storage formats,
 and speculative decoding against Leviathan et al. (arXiv:2211.17192); ``--levers2-from-json`` re-renders them from
 examples/results_levers2.json. Section 26 is rendered from examples/tradeoffs.json (written by examples/tradeoffs.py,
@@ -1702,8 +1705,28 @@ def render_devices(v: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+# ───────────────────────── section 29: agent sessions, the tool-wait KV policy, the SRAM-heavy ASIC (brief INV-02) ──
+def render_agentic(d: dict) -> str:
+    """Section 29, rendered from examples/agentic.json (written only by examples/agentic.py) by agentic_report.py."""
+    sys.path.insert(0, str(ROOT / "examples"))
+    import agentic_report as R
+    return R.section_29(d)
+
+
+def splice_agentic() -> None:
+    """Replace (or append) section 29 of the current results.md without rerunning anything else."""
+    import re
+    text = OUT.read_text()
+    new = render_agentic(json.loads((ROOT / "examples" / "agentic.json").read_text()))
+    m = re.search(r"\n## 29\. .*", text, re.S)
+    OUT.write_text((text[:m.start()] if m else text.rstrip("\n") + "\n") + "\n" + new)
+    print(f"wrote section 29 of {OUT}")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--agentic-only", action="store_true",
+                    help="only rewrite section 29 (from examples/agentic.json) in the current results.md")
     ap.add_argument("--no-timings", action="store_true")
     ap.add_argument("--keep-timings", action="store_true", help="reuse section 9 from the current results.md")
     ap.add_argument("--pools-from-json", action="store_true",
@@ -1715,6 +1738,9 @@ def main():
     ap.add_argument("--levers2-from-json", action="store_true",
                     help="render sections 23-25 from examples/results_levers2.json instead of rerunning them")
     a = ap.parse_args()
+    if a.agentic_only:
+        splice_agentic()
+        return
     sys.path.insert(0, str(ROOT / "src"))
     new = json.loads(json.dumps(collect()))          # same key types as the legacy side
     old = collect_legacy(LEGACY_REF)
@@ -1754,6 +1780,9 @@ def main():
     if tj.exists():
         tail += "\n" + render_tradeoffs(json.loads(tj.read_text()))
     tail += "\n" + render_devices(json.loads(json.dumps(collect_devices())))
+    aj = ROOT / "examples" / "agentic.json"
+    if aj.exists():
+        tail += "\n" + render_agentic(json.loads(aj.read_text()))
     OUT.write_text(render(new, old, timings) + render_pools(pools) + "\n" + render_ced(ced) + "\n"
                    + render_levers(levers) + tail)
     print(f"wrote {OUT}")

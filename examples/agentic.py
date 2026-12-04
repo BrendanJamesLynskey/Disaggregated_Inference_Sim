@@ -106,6 +106,7 @@ LEVERS = {
 LEVER_ORDER = list(LEVERS)
 PARETO_LEVERS = ["base", "prefix", "prefix+keep", "prefix+adaptive", "prefix+adaptive+chunked+kv-fp8", "all",
                  "disagg+prefix"]
+PARETO_LEVERS_MEASURED = ["base", "prefix", "prefix+adaptive", "all"]     # the measured preset's sessions are short: fewer curves
 TREND_LEVERS = ["prefix", "prefix+adaptive"]
 QUICK_LEVERS = ["base", "prefix", "prefix+adaptive"]
 
@@ -231,11 +232,19 @@ def load_cache(path: Path) -> dict:
     return out
 
 
-def wait_for_room(max_wait_s: float, log) -> None:
-    """Poll (every 30 s, up to ``max_wait_s``) until the load average is under 6 and more than 12 GB is free."""
+def own_load(recent: list) -> float:
+    """This script's own contribution to the 1-minute load average: the busy seconds of its jobs that finished in the last
+    minute, over 60 (the load average lags, so right after a batch it still counts the batch)."""
+    now = time.time()
+    return sum(min(sec, 60.0 - (now - done)) for done, sec in recent if now - done < 60.0) / 60.0
+
+
+def wait_for_room(max_wait_s: float, log, recent: list | None = None) -> None:
+    """Poll (every 30 s, up to ``max_wait_s``) until the load average, less this script's own share of it, is under 6 and
+    more than 12 GB is free."""
     t0 = time.time()
     while True:
-        load = os.getloadavg()[0]
+        load = os.getloadavg()[0] - own_load(recent or [])
         free = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 1e6
         if load < 6 and free > 12:
             return
@@ -263,7 +272,8 @@ def build_jobs(quick: bool) -> list[dict]:
                 for lever in (QUICK_LEVERS if quick else LEVER_ORDER):
                     jobs.append(dict(model=model, system=system, lever=lever, preset=preset, rate=REF_RATE,
                                      n=N_SESSIONS[preset] if not quick else 8, stage="levers"))
-                for lever in (["base", "prefix+adaptive"] if quick else PARETO_LEVERS):
+                for lever in (["base", "prefix+adaptive"] if quick else
+                              PARETO_LEVERS if preset == "agent" else PARETO_LEVERS_MEASURED):
                     for rate in ([0.03, 1.0] if quick else RATES):
                         jobs.append(dict(model=model, system=system, lever=lever, preset=preset, rate=rate,
                                          n=PARETO_N[preset] if not quick else 8, stage="pareto"))
@@ -431,12 +441,14 @@ def main():
     t0 = time.perf_counter()
     log(f"start: {len(jobs)} jobs, {len(todo)} to run, {a.workers} workers")
     batch = a.workers * 4
+    recent: list = []
     with ProcessPoolExecutor(max_workers=a.workers) as ex, open(cache_path, "a", buffering=1) as cf:
         for i in range(0, len(todo), batch):
             if a.wait:
-                wait_for_room(a.wait, log)
+                wait_for_room(a.wait, log, recent)
             for (jid, res), j in zip(ex.map(worker, todo[i:i + batch]), todo[i:i + batch]):
                 results[jid] = res
+                recent.append((time.time(), res.get("seconds", 0.0)))
                 cf.write(json.dumps({"id": jid, "result": clean(res)}) + "\n")
                 log(f"[{len(results)}/{len(jobs)}] {j['stage']:12s} {j['model']} {j['system']:9s} {j['preset']:14s} "
                     f"{j['lever']:32s} rate {j['rate']} " + (f"ERROR {res['error']}" if "error" in res else
@@ -483,11 +495,12 @@ def plots(data: dict, outdir: Path) -> None:
             if not have:
                 plt.close(fig)
                 continue
-            axes[0].legend(fontsize=6.5, loc="best")
+            h, lab = axes[0].get_legend_handles_labels()
+            fig.legend(h, lab, loc="lower center", ncol=len(lab), fontsize=7.5, frameon=False)
             fig.suptitle(f"{model}, {preset}: each curve is a lever stack over offered load "
                          f"({', '.join(str(r) for r in data['meta']['pareto_rates'])} sessions/s); rings mark the "
                          f"Pareto frontier of the panel", fontsize=9)
-            fig.tight_layout()
+            fig.tight_layout(rect=(0, 0.07, 1, 0.96))
             fig.savefig(outdir / f"agentic_pareto_{model}_{preset}.png")
             plt.close(fig)
     # 2. lever effects on the per-task metrics

@@ -174,6 +174,7 @@ def scheduler_report(res: SimResult) -> dict:
         out["tool_wait_kv"] = {"policy": cfg.tool_wait_kv, "waits": counts,
                                "resumed_tokens": sum(i.resumed_tokens for i in insts),
                                "kept_contexts_dropped": sum(i.park_drops for i in insts),
+                               "kept_contexts_demoted_to_host": sum(i.park_demotions for i in insts),
                                "dropped_tokens": sum(i.park_drop_tokens for i in insts),
                                "mean_parked_kv_frac": busy_units / sum(i.busy * i.kv_cap for i in insts)
                                if busy else 0.0}
@@ -311,7 +312,7 @@ def format_report(m: dict) -> str:
             c = s["tool_wait_kv"]
             lines.append(f"tool waits   KV {c['policy']}: " + ", ".join(f"{v} {k}" for k, v in c["waits"].items() if v)
                          + f"; {c['resumed_tokens']:,} context tokens resumed from parked KV, "
-                         f"{c['kept_contexts_dropped']} kept contexts dropped for room")
+                         f"{c['kept_contexts_dropped']} kept contexts dropped, {c['kept_contexts_demoted_to_host']} moved to host for room")
         if "prefix_cache" in s:
             c = s["prefix_cache"]
             lines.append(f"prefix cache hit rate {100 * c['hit_rate']:.1f}% of {c['prompt_tokens']:,} prompt tokens, "

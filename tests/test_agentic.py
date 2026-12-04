@@ -261,6 +261,8 @@ def test_memory_is_never_over_committed_and_a_full_device_drops_kept_contexts_in
             assert i.park_drops > 0                           # it had to give contexts up to keep running
         if pol == "swap":
             assert i.park_drops == 0 and i.swap_out_bytes > 0  # host memory is not the device's
+        if pol == "adaptive":                                 # a kept context is moved to host, never thrown away
+            assert i.park_drops == 0 and i.park_demotions + i.tw_counts["swap"] > 0
 
 
 def test_prefix_cache_partly_restores_what_discard_frees():

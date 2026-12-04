@@ -693,6 +693,7 @@ class ScheduledInstance(Instance):
         self.parked: dict[int, _Park] = {}      # predecessor rid -> its parked KV (tool_wait_kv keep / swap / adaptive)
         self.tw_counts = {"keep": 0, "swap": 0, "discard": 0}
         self.park_drops = 0                     # kept contexts dropped to make room
+        self.park_demotions = 0                 # (adaptive) kept contexts moved to host memory to make room
         self.park_drop_tokens = 0
         self.resumed_tokens = 0                 # context tokens found parked when a step resumed
         self.park_area = 0.0                    # integral of device KV units held by parks over time
@@ -769,10 +770,29 @@ class ScheduledInstance(Instance):
         return units + sum(n.units for n, c in pins.items() if n.refs == c)
 
     def drop_park(self, key: int) -> None:
-        """Give a kept context up: free its units and unpin its segments (the session recomputes on resume)."""
-        pk = self.parked.pop(key)
-        self.kv_used -= pk.units
+        """Make room from a kept context. Under "keep" it is given up: its units are freed and its segments unpinned (the
+        session recomputes on resume). Under "adaptive" it is demoted instead: copied to host memory like a swapped
+        context (the swap-out time is added to the next step), as InferCept moves a preserved context out when memory runs
+        short rather than discarding it."""
+        pk = self.parked[key]
         now = self.env.now
+        if self.twk == "adaptive":
+            self.kv_used -= pk.units
+            for n in pk.nodes:
+                pk.units += n.units
+                self.cache.unref(n, now)
+            pk.nodes, pk.covered, pk.where = [], 0, "host"
+            host = self.sim.cfg.host_link
+            nbytes = pk.units * self.blk * self.kv_tok_bytes
+            t = pk.units * host.latency + nbytes / host.bandwidth
+            self.swap_t += t
+            self.swap_time += t
+            self.swap_out_bytes += nbytes
+            self.swap_j += nbytes * 8 * host.pj_per_bit * 1e-12
+            self.park_demotions += 1
+            return
+        del self.parked[key]
+        self.kv_used -= pk.units
         for n in pk.nodes:
             self.cache.unref(n, now)
         self.park_drops += 1
