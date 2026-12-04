@@ -572,6 +572,18 @@ def write_ranking(data: dict, outdir: Path) -> None:
           f"{cell(x['metrics']['latency_p50']['ref_cells'])}, cost {cell(x['metrics']['cost_per_success']['ref_cells'])}; robust: "
           f"{'yes' if x['robust'] else 'no'}; most limiting input: {AXIS_LABEL.get(x['most_limiting_input'], x['most_limiting_input'])}.")
     w("")
+    mg = r["marginals"]
+    ig = L2["idle-gate"]["energy_gain_median_by_system"]
+    w("Reading of the list. The three tool-wait KV levers head it because the baseline frees the KV at every wait and has no cache; once a "
+      f"prefix cache exists the adaptive policy adds a median {pct(mg['adaptive | prefix']['energy_per_task']['median'])} of energy per task "
+      f"(range {pct(mg['adaptive | prefix']['energy_per_task']['min'])} to {pct(mg['adaptive | prefix']['energy_per_task']['max'])}) and keep "
+      f"{pct(mg['keep | prefix']['energy_per_task']['median'])}, so park and resume is a smaller candidate than its rank suggests and "
+      "mostly a candidate where device memory is short (swap is worse than discarding on the SRAM ASIC). Idle gating is never worse than "
+      f"the baseline; its energy-per-task gain at 50% saved is {pct(ig['h100'])} on H100, {pct(ig['b200'])} on B200 and {pct(ig['sram-asic'])} "
+      "on the SRAM ASIC at the reference point, scaling with the tool-wait fraction, and it rests on an assumed saving the engine can measure. "
+      "The report's three hardware candidates, in order: idle power through tool waits, KV park and resume, the token-mask datapath "
+      "(small at system level, a few per cent at most; its cycle cost is what R2 adds).")
+    w("")
     w("## GPU verification set")
     w("")
     w("Levers a serving stack implements, to be checked on a real GPU through the INV-04 harness (predictions in `inv06_gpu_predictions.json`, "
