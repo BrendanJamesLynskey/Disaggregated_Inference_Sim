@@ -976,8 +976,11 @@ class ScheduledInstance(Instance):
     def choose_park(self, r: Request) -> str:
         """What to do with the KV of a step whose session is about to wait for a tool. "adaptive" prices each option
         in token-seconds of device KV memory lost, InferCept's waste (arXiv:2402.01869): keeping holds the context's
-        private tokens for the expected wait; swapping out and back, or recomputing, stalls the step and so everything
-        resident (the other rows' tokens and this context's own). Ties go to keep, then swap."""
+        private tokens for the expected wait, which costs only as far as someone else could have used the memory, so it
+        is scaled by the share of the device KV memory the others hold (running requests, parked contexts and cached
+        segments in use; evictable cache does not count); swapping out and back, or recomputing, stalls the step and so
+        everything resident (the other rows' tokens and this context's own). Ties go to keep, then swap. A
+        simplification of InferCept's cost model: no per-iteration batch cost curve, one expected wait for every call."""
         if self.twk != "adaptive":
             return self.twk
         cfg = self.sim.cfg
@@ -987,7 +990,9 @@ class ScheduledInstance(Instance):
         nbytes = r.alloc * self.blk * self.kv_tok_bytes
         t_swap = 2 * (r.alloc * host.latency + nbytes / host.bandwidth)
         t_recompute = self.cost.step_mixed(0, 0, [(r.covered, priv, True)]).time
-        waste = {"keep": priv * cfg.tool_wait_estimate, "swap": t_swap * (others + priv),
+        evictable = sum(n.units for n in self.cache.nodes.values() if n.refs == 0) if self.cache is not None else 0
+        scarcity = max(0, self.kv_used - r.alloc - evictable) / self.kv_cap
+        waste = {"keep": priv * cfg.tool_wait_estimate * scarcity, "swap": t_swap * (others + priv),
                  "discard": t_recompute * (others + priv)}
         return min(waste, key=waste.get)
 

@@ -1,0 +1,25 @@
+{
+ "generator": "Inference_Architecture_Lab (Decoder_Architecture_Explorer) model/agent_traces.py at commit 1158bc2 (its last change); fit_params from results/investigation/inv03_trace_stats.json at commit d20c154; repository HEAD when generated 9309c5e",
+ "agent_trace_realistic.jsonl": {
+  "command": "python3 model/agent_traces.py --preset realistic --tasks 32 --seed 1",
+  "stats": {
+   "tasks": 269,
+   "steps": 3348,
+   "input_tokens_total": 127969166,
+   "output_tokens_total": 718636,
+   "input_to_output": 178.1
+  }
+ },
+ "agent_trace_measured.jsonl": {
+  "command": "generate(replace(TraceParams(), **fit_params['interactive']['params'] minus the two extra keys, short_out as a tuple, fanout_width rounded to 1, max_context=131072, fanout_steps=8), 48 tasks, seed 1)",
+  "assumptions": "max_context 131072 (Llama-3.1 context), fanout_steps 8 (the fit has none for this class; the `realistic` preset's value), fanout_width = round(1.19) = 1",
+  "stats": {
+   "tasks": 57,
+   "steps": 585,
+   "input_tokens_total": 48584353,
+   "output_tokens_total": 450678,
+   "input_to_output": 107.8
+  }
+ },
+ "caveat": "the measured statistics are one author's sessions on one provider"
+}

@@ -68,10 +68,21 @@ queueing theory.
   Table 2). Its power coefficients are **illustrative**, B200's. Device presets: `h100`, `a100`, `a100-40g`, `h200`,
   `b200` and `gb200`. The NVL72's 72-GPU NVLink domain
   is **not modelled**: no parallel width is limited by a scale-up domain on any device (results.md section 28).
+* **Agent sessions, the tool-wait KV policy and an SRAM-heavy ASIC preset** (added 2026-12-04, brief INV-02; all off by
+  default): `--workload agent` / `agent-measured` replay INV-01's agent traces (the Inference Architecture Lab's
+  `model/agent_traces.py`, the second driven by INV-03's measured statistics) as closed-loop sessions with tool waits that
+  hold no request, prompt growth, fan-out with a join and a structured-output flag; `--tool-wait-kv keep|swap|discard|adaptive`
+  (InferCept, [arXiv:2402.01869](https://arxiv.org/abs/2402.01869)); per-task metrics (critical-path latency split into
+  model, queue and tool time, steps, tokens, energy including static power during waits, cost per successful task under a
+  labelled parse-failure model); the `sram-asic` device (a generic SRAM-heavy inference chip, **illustrative**, Python only);
+  and `examples/agentic.py`, the sweep. See the section "Agent sessions" below. With every new option off, every earlier
+  number is bit-identical (`tests/test_bit_identical_inv02.py`).
 * A JavaScript port (`web/sim_engine.js`) that runs live in
   [deck 05](https://brendanjameslynskey.github.io/InfSim_05_Disaggregated_Inference/)
-  and is tested to match the Python exactly, every new feature included.
-* 187 tests: unit, invariant, analytic (M/D/1, Little's law), behavioural,
+  and is tested to match the Python exactly, every feature up to brief 34. **Agent sessions, the tool-wait KV policy and
+  `sram-asic` (brief INV-02) are not in the JavaScript port or the Rust port yet; a later brief adds them, and no parity is
+  claimed until then.**
+* 231 tests (187 before brief INV-02, which added 15 bit-identical digests and 29 agent tests): unit, invariant, analytic (M/D/1, Little's law), behavioural,
   property-based (Hypothesis), power and energy, differential (fast path vs
   baseline, JS vs Python), the cost model pinned against an operator trace
   of the real Llama-3-8B, and (13, added 2026-10-04, `tests/test_hetero_pools.py`) heterogeneous pools, hand-off
@@ -125,7 +136,7 @@ queueing theory.
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .[dev]
-pytest                                   # 187 tests, about a minute
+pytest                                   # 231 tests, about two minutes
 
 disagg-sim                               # one disaggregated run (70B, 4xH100 per instance)
 disagg-sim --compare                     # colocated vs disaggregated, same request stream
@@ -184,6 +195,8 @@ hot-spot     stage=kv_wait -> kv-link (busy 96%)   busy>90%: decode-0, kv-link
 | `src/disagg_sim/sim.py` | SimPy processes for prefill, decode and colocated instances; the KV link as a `simpy.Resource`; routers; `FastDecodeInstance`; `ScheduledInstance` (batching policy, paged KV, preemption, speculative decoding), its pool versions `ScheduledPrefillInstance` / `ScheduledDecodeInstance`, and `PrefixCache` |
 | `src/disagg_sim/speculative.py` | Speculative decoding: Leviathan et al.'s closed forms and the acceptance draws (bit-identical in JS) |
 | `src/disagg_sim/metrics.py` | Percentiles, goodput, utilisation, MFU/MBU, stage breakdown, hot-spot attribution, Little's law |
+| `src/disagg_sim/agent_metrics.py` | Per-task metrics of agent sessions: critical-path latency (model / queue / tool), steps, tokens, energy per task, cost per successful task under a retry model |
+| `src/disagg_sim/data/` | The two vendored INV-01 agent traces (`agent_trace_realistic.jsonl`, `agent_trace_measured.jsonl`) and how they were generated (`agent_traces.meta.json`) |
 | `src/disagg_sim/ppa.py` | Area, silicon cost and perf/W, perf/mm², perf/$ per pool (FHE_Accelerator_Sim's method, illustrative) |
 | `src/disagg_sim/trace.py` | Chrome trace-event export |
 | `src/disagg_sim/search.py` | Analytic capacity bounds, parallel sweeps, bisection for the maximum sustainable load |
@@ -192,7 +205,9 @@ hot-spot     stage=kv_wait -> kv-link (busy 96%)   busy>90%: decode-0, kv-link
 | `examples/benchmark_acceleration.py` | Speed and exactness of each acceleration technique |
 | `examples/results.py` | Regenerates `examples/results.md`, the source of every quoted number (with before/after for the 2026-10-03 correction) |
 | `examples/tradeoffs.py` | The trade-off sweep: levers × workloads × hardware → `examples/tradeoffs.json` (every metric, Pareto flags, effects) |
-| `tests/` | The verification ladder |
+| `examples/agentic.py` | The agentic sweep: agent sessions × systems (H100, B200, sram-asic) × models × levers → `examples/agentic.json` and `agentic_*.png` |
+| `examples/agentic_report.py`, `examples/agentic_coefficients.py` | Render the sweep as markdown (results.md section 29); export the coefficients the investigation site's calculators use |
+| `tests/` | The verification ladder (`test_agentic.py`: agent sessions, tool-wait policies, sram-asic; `test_bit_identical_inv02.py`: every earlier number unchanged) |
 
 ### Measured acceleration (i7-3770, 8 threads, Python 3.12, SimPy 4.1, power model on)
 
@@ -354,6 +369,21 @@ Section 28 (the device presets) is always rerun.
   512 tokens); paged attention has no kernel slowdown; swapping costs blocks × link latency + bytes /
   bandwidth, serialised before the next step; a cached segment rounds up to whole KV blocks; prefix
   caching with swap preemption is not modelled.
+* Agent sessions (brief INV-02): a step is one request, released a tool wait after the previous one finishes; the
+  session holds no request meanwhile. A sub-agent's first step is released by the parent's spawning step and the parent's
+  next step joins the sub-agents (the later of its own wait and the slowest sub-agent). The KV policy over a wait is
+  `--tool-wait-kv`: "discard" is what the simulator did before (freed; a prefix cache may still hold the segment), "keep"
+  pins it (a kept context is dropped if the device runs out of room, and then recomputes), "swap" parks the whole context in
+  host memory over `--host-link` (host memory unlimited; the transfer is added to the next step of the instance, as for swap
+  preemption), "adaptive" picks per wait by a waste estimate in token-seconds of device KV memory (InferCept's idea, a
+  simplification of its cost model). Keep, swap and adaptive route the resumed step to the instance that holds its KV and
+  are colocated-mode only. Per-task energy shares each batched step's dynamic energy by tokens in the step and the static
+  power of the whole cluster by task latency; a retry model (an unstructured step fails to parse with probability `p`,
+  default 0.05, an **assumption**; retried up to 3 times; a masked step never fails) is applied after the simulation and does
+  not load the system. Prices per device-hour are illustrative.
+* The `sram-asic` preset is a two-level memory (SRAM, then HBM) with static placement: the weights fill the SRAM first and the
+  SRAM left over holds as much of a step's KV traffic as fits. No migration, no tensor parallelism and no CED with it, and an
+  instance of n chips is one bigger device. Every number is illustrative and pinned in `tests/test_agentic.py`.
 * Efficiency factors (MFU/MBU derating) are constants, not shape-dependent.
 * Disaggregated TPOT includes the KV transfer and decode queueing (DistServe's definition); TTFT
   does not (the first token leaves the prefill pool), except under CED with the replay on decode, where

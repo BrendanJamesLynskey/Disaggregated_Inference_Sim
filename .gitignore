@@ -11,3 +11,7 @@ __pycache__/
 !examples/results_levers.json
 !examples/results_levers2.json
 !examples/tradeoffs.json
+!examples/agentic.json
+!src/disagg_sim/data/*.json
+examples/agentic_cache.jsonl
+!examples/agentic_coefficients.json

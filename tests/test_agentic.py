@@ -23,7 +23,7 @@ from disagg_sim.cli import build_parser, config_from_args, main, workload_from_a
 from disagg_sim.hardware import (ACCELERATORS, DEVICE_PRESETS, H100_SXM, LINKS, LLAMA3_8B, LLAMA3_70B, SRAM_ASIC,
                                  CostModel, Parallel)
 from disagg_sim.metrics import summarise
-from disagg_sim.sim import ScheduledInstance, SimConfig, simulate
+from disagg_sim.sim import ScheduledInstance, SimConfig, Simulation, simulate
 from disagg_sim.workload import AGENT_WORKLOADS, DATA, Request, agent_sessions, chat_sessions, LengthDist
 
 C8 = SimConfig(mode="colocated", model=LLAMA3_8B, devices_per_instance=1, n_colocated=1, max_num_batched_tokens=8192,
@@ -280,16 +280,50 @@ def test_parked_context_is_the_resumed_steps_hit():
 
 
 def test_adaptive_costs_follow_the_stated_rule():
-    """Keeping costs the context's tokens x the expected wait; swapping or recomputing stalls everything resident."""
-    tr = mini_trace(steps=4, shared=2000, new=3000, out=60, wait_ms=3000.0)
-    choice = {}
-    for est in (0.001, 1e6):
-        res, _ = pol_run("adaptive", tr=tr, est=est, n=2, rate=0.05)
-        choice[est] = res.instances[0].tw_counts
-    assert choice[0.001]["keep"] > 0 and choice[0.001]["swap"] == choice[0.001]["discard"] == 0     # a short wait: keep
-    assert choice[1e6]["keep"] == 0 and choice[1e6]["swap"] + choice[1e6]["discard"] > 0            # a very long one: give it up
-    # an idle device stalls nobody by swapping: for a long wait that is the cheapest, over this fast host link
-    assert choice[1e6]["swap"] > 0
+    """Keeping costs the context's tokens x the expected wait x the share of memory others hold; swapping or recomputing
+    stalls everything resident (the other rows' tokens and the context's own); the smallest wins, ties keep > swap > discard."""
+    sim = Simulation(replace(C8, tool_wait_kv="adaptive"), agent_sessions(mini_trace(), 1.0, 1))
+    inst, cfg = sim.instances[0], sim.cfg
+    r = Request(0, 0.0, 20000, 60)
+    r.alloc, r.covered = 1300, 0                          # 20,060 tokens in 16-token blocks, nothing cached
+    other = Request(1, 0.0, 8000, 100)
+    other.tokens_out = 50
+    inst.running = [other]
+
+    def waste(scarcity):
+        priv = r.prompt_len + r.output_len
+        host = cfg.host_link
+        t_swap = 2 * (r.alloc * host.latency + r.alloc * 16 * inst.kv_tok_bytes / host.bandwidth)
+        t_rc = inst.cost.step_mixed(0, 0, [(0, priv, True)]).time
+        resident = other.prompt_len + other.tokens_out + priv
+        w = {"keep": priv * cfg.tool_wait_estimate * scarcity, "swap": t_swap * resident, "discard": t_rc * resident}
+        return min(w, key=w.get)
+
+    for used, est in ((0.0, 2.0), (0.0, 1e6), (0.9, 0.001), (0.9, 2.0), (0.9, 1e6), (0.5, 30.0)):
+        cfg.tool_wait_estimate = est
+        inst.kv_used = r.alloc + int(used * inst.kv_cap)
+        scarcity = int(used * inst.kv_cap) / inst.kv_cap
+        assert inst.choose_park(r) == waste(scarcity), (used, est)
+    cfg.tool_wait_estimate = 1e6
+    inst.kv_used = r.alloc + int(0.9 * inst.kv_cap)
+    assert inst.choose_park(r) in ("swap", "discard")      # a scarce device and a very long wait: give the memory up
+    cfg.tool_wait_estimate = 0.001
+    assert inst.choose_park(r) == "keep"                   # a short one: keep
+    cfg.tool_wait_estimate = 1e6
+    inst.kv_used = r.alloc
+    assert inst.choose_park(r) == "keep"                   # an empty device: nobody else wants the memory
+
+
+def test_inferCept_ordering_swap_beats_keep_when_memory_is_short_keep_ties_discard_when_it_is_not():
+    """With room, the prefix cache already keeps what discard frees (equal), and swapping only adds transfers; with the
+    device short of memory, keep must drop contexts (then it is discard) and swap, which holds none on the device, wins."""
+    ample = {p: summarise_tasks(pol_run(p, prefix=True, n=6, rate=0.5)[0], p_parse=0.0)["model_s"]["mean"]
+             for p in ("discard", "keep", "swap")}
+    assert ample["keep"] == pytest.approx(ample["discard"], rel=0.02) and ample["swap"] > ample["keep"]
+    short = {p: summarise_tasks(pol_run(p, prefix=True, mem=23.6e9, n=6, rate=0.5)[0], p_parse=0.0)["model_s"]["mean"]
+             for p in ("discard", "keep", "swap")}
+    assert short["swap"] < short["keep"] and short["swap"] < short["discard"]
+    assert short["keep"] == pytest.approx(short["discard"], rel=0.02)
 
 
 def test_adaptive_is_never_worse_than_the_worst_fixed_policy_under_pressure():
