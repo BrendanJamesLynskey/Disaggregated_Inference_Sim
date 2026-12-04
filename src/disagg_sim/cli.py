@@ -16,6 +16,8 @@
     disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --workload agent --requests 12 --rate 0.05 \\
         --kv-policy paged --prefix-caching --tool-wait-kv adaptive          # agent sessions; --requests counts sessions
     disagg-sim --mode colocated --model llama3-8b --device sram-asic --devices-per-instance 8 --workload agent-measured
+    disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --device-model fitted:h100.json   # measured curves
+    disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --device-model fitted:h100.json --project b200
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import json
 from dataclasses import replace
 
 from .agent_metrics import summarise_tasks
+from .fitted import load_fit
 from .hardware import DEVICE_PRESETS, KV_PRESETS, LINKS, MODELS, QUANT_FORMATS, Parallel
 from .metrics import format_report, summarise
 from .ppa import ppa_report
@@ -131,6 +134,15 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--gamma", type=int, default=3, help="drafted tokens per verify pass")
     g.add_argument("--alpha", type=float, default=0.7, help="acceptance rate per drafted token")
     g.add_argument("--spec-seed", type=int, default=0)
+    g = p.add_argument_group("measured device model (brief INV-07; off by default: every number is then unchanged)")
+    g.add_argument("--device-model", metavar="fitted:FILE",
+                   help="efficiency curves and power coefficients fitted to GPU microbenchmarks "
+                        "(Decoder_Architecture_Explorer scripts/device_bench/fit.py) replace the constant MFU/MBU of "
+                        "every pool on the fitted GPU's preset")
+    g.add_argument("--project", metavar="TARGET", choices=DEVICE_PRESETS,
+                   help="with --device-model: run on the TARGET preset's datasheet peaks with the measured curves "
+                        "(same efficiency at the same shape; labelled 'projected from <GPU> efficiencies'). Sets "
+                        "--device to TARGET; --prefill-device / --decode-device equal to TARGET are projected too")
     p.add_argument("--ppa", action="store_true", help="also report area, silicon cost and perf/W, /mm², /$")
     return p
 
@@ -142,6 +154,34 @@ def parallel_from_args(a, tp, pp):
                     microbatches=a.microbatches if a is not None else None,
                     expert_imbalance=(a.expert_imbalance or 1.0) if a is not None else 1.0,
                     link=a.scale_up_link if a is not None else None)
+
+
+def device_resolver(a):
+    """(preset key -> Accelerator, host link) for the run. Without --device-model: the plain presets and --host-link,
+    exactly as before. With it: the fitted device on the fit's own preset, or with --project TARGET the projection
+    onto TARGET (and --device becomes TARGET); a fit that no pool uses is an error rather than a silent no-op."""
+    base_link = LINKS[a.host_link]
+    spec = getattr(a, "device_model", None)
+    if not spec:
+        if getattr(a, "project", None):
+            raise SystemExit("--project needs --device-model fitted:FILE")
+        return (lambda key: DEVICE_PRESETS[key]), base_link
+    kind, _, path = spec.partition(":")
+    if kind != "fitted" or not path:
+        raise SystemExit("--device-model takes fitted:FILE")
+    fit = load_fit(path)
+    target = getattr(a, "project", None)
+    if target:
+        a.device = target
+        label = fit.preset.upper()
+        resolve = lambda key: fit.project(DEVICE_PRESETS[key], label) if key == target else DEVICE_PRESETS[key]
+        return resolve, base_link                       # a projection keeps the target's own host link
+    used = {a.device, a.prefill_device, a.decode_device}
+    if fit.preset not in used:
+        raise SystemExit(f"--device-model: the fit is of preset {fit.preset!r} but no pool uses it "
+                         f"(use --device {fit.preset}, or --project TARGET)")
+    resolve = lambda key: fit.apply(DEVICE_PRESETS[key]) if key == fit.preset else DEVICE_PRESETS[key]
+    return resolve, fit.host_link(base_link)
 
 
 def config_from_args(a) -> SimConfig:
@@ -164,9 +204,10 @@ def config_from_args(a) -> SimConfig:
             pools[f"{pool}_parallel"] = Parallel(tp=t or 1, pp=q or 1, ep=a.ep or 1, microbatches=a.microbatches,
                                                  expert_imbalance=a.expert_imbalance or 1.0, link=a.scale_up_link)
     spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed) if a.speculative else None
-    return SimConfig(model=model, device=DEVICE_PRESETS[a.device],
-                     prefill_device=DEVICE_PRESETS[a.prefill_device] if a.prefill_device else None,
-                     decode_device=DEVICE_PRESETS[a.decode_device] if a.decode_device else None,
+    dev, host_link = device_resolver(a)
+    return SimConfig(model=model, device=dev(a.device),
+                     prefill_device=dev(a.prefill_device) if a.prefill_device else None,
+                     decode_device=dev(a.decode_device) if a.decode_device else None,
                      prefill_devices_per_instance=a.prefill_devices_per_instance,
                      decode_devices_per_instance=a.decode_devices_per_instance,
                      kv_compression=KV_PRESETS[a.kv_compress] if a.kv_compress else None,
@@ -178,7 +219,7 @@ def config_from_args(a) -> SimConfig:
                      prefill_power_cap_w=a.prefill_power_cap, decode_power_cap_w=a.decode_power_cap,
                      dvfs=a.dvfs, batch_policy=a.batch_policy, max_num_batched_tokens=a.max_num_batched_tokens,
                      kv_policy=a.kv_policy, kv_block_size=a.kv_block_size, max_seq_len=a.max_seq_len,
-                     preemption=a.preemption, host_link=LINKS[a.host_link], prefix_caching=a.prefix_caching,
+                     preemption=a.preemption, host_link=host_link, prefix_caching=a.prefix_caching,
                      parallel=par, weight_format=a.weight_format, kv_format=a.kv_format,
                      compute_format=a.compute_format, speculative=spec, tool_wait_kv=a.tool_wait_kv,
                      tool_wait_estimate=a.tool_wait_estimate, **pools)

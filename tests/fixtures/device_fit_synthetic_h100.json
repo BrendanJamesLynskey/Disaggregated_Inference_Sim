@@ -1,0 +1,16 @@
+{
+  "schema": "device_fit_v1",
+  "gpu": "SYNTHETIC H100 (hand-made test curves, not a measurement)",
+  "preset": "h100",
+  "fit": {"synthetic": true, "note": "round-number curves written by hand for tests/test_device_model_inv07.py; nothing here was measured"},
+  "curves": {
+    "mem_stream": {"form": "saturating", "params": {"e_max": 0.9, "x_half": 2000000.0}},
+    "matmul_bf16": {"form": "sat2", "params": {"e_max": 0.75, "x_half": 64.0, "y_half": 1000000.0}},
+    "matmul_fp8": {"form": "sat2", "params": {"e_max": 0.6, "x_half": 128.0, "y_half": 1000000.0}},
+    "attn_decode": {"form": "sat2", "params": {"e_max": 0.8, "x_half": 256.0, "y_half": 4.0}},
+    "host_h2d_pinned": {"form": "saturating", "params": {"e_max": 25000000000.0, "x_half": 100000.0}},
+    "host_d2h_pinned": {"form": "saturating", "params": {"e_max": 24000000000.0, "x_half": 100000.0}}
+  },
+  "overhead": {"step_s": 0.0004},
+  "power": {"idle_w": 70.0, "loaded_idle_w": 95.0, "pj_per_flop": 0.7, "pj_per_byte": 55.0}
+}

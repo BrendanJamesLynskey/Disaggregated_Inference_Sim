@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 import simpy
 
+from .fitted import effective_step_overhead
 from .hardware import (H100_SXM, LINKS, LLAMA3_70B, MODELS, QUANT_FORMATS, Accelerator, CostModel, KVCompression,
                        LeverStepCost, Link, ModelSpec, Parallel, StepCost)
 from .speculative import Speculative, draw_accepted, seed_state
@@ -418,6 +419,7 @@ class FastDecodeInstance(DecodeInstance):
         fa, fb = 2 * m.matmul_params, 4 * m.n_layers * m.d_model
         w, er, kv = m.weight_bytes_streamed, m.embedding_row_bytes, m.kv_bytes_per_token
         step_time, overhead = cm.step_time_raw, cm.step_overhead
+        fitted = cm._fit is not None         # brief INV-07: a fitted device model needs the step's shape
         horizon = 16                         # adaptive look-ahead, in steps
         while True:
             self.admit_decode()
@@ -431,7 +433,10 @@ class FastDecodeInstance(DecodeInstance):
             t, ctx, ends, steps = self.env.now, self.ctx_sum, [], []
             for _ in range(k):
                 flops, nbytes = fa * b + fb * (ctx + b), w + b * er + (ctx + b) * kv
-                dt, ec, em, bound = step_time(flops, nbytes)
+                if fitted:
+                    dt, ec, em, bound = step_time(flops, nbytes, None, (b, w + b * er, (ctx + b) * kv, b))
+                else:
+                    dt, ec, em, bound = step_time(flops, nbytes)
                 dt = dt + overhead
                 t += dt
                 ends.append(t)
@@ -1556,7 +1561,7 @@ class Simulation:
         cap = {"prefill": cfg.prefill_power_cap_w, "decode": cfg.decode_power_cap_w}.get(role)
         dev, n = cfg.pool(role)
         if cfg.lever_summary is None:
-            return CostModel(cfg.model, dev, n, cfg.step_overhead,
+            return CostModel(cfg.model, dev, n, effective_step_overhead(dev, cfg.step_overhead),
                              power_cap_w=cap if cap is not None else cfg.power_cap_w, dvfs=cfg.dvfs,
                              prefill_only=role == "prefill")
         kw = {}
@@ -1575,7 +1580,7 @@ class Simulation:
             kw["parallel"] = par
         if self.draft_model is not None:
             kw["draft"], kw["draft_resident_bytes"] = self.draft_model, self.draft_resident
-        return CostModel(cfg.model, dev, n, cfg.step_overhead,
+        return CostModel(cfg.model, dev, n, effective_step_overhead(dev, cfg.step_overhead),
                          power_cap_w=cap if cap is not None else cfg.power_cap_w, dvfs=cfg.dvfs,
                          prefill_only=role == "prefill", **kw)
 

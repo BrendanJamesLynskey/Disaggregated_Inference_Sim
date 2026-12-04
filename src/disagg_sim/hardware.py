@@ -52,6 +52,10 @@ Added 2026-10-14 (brief 34): a GB200 preset (``gb200``), one Blackwell GPU of a 
 (NVIDIA's GB200 NVL72 page: 186 GB at 8 TB/s, 2.5 PFLOPS dense BF16, FP8 and FP4 at 2x and 4x; up to 1,200 W;
 power coefficients illustrative, as for B200). The rack's 72-GPU NVLink domain is not modelled.
 
+
+Added 2026-12-04 (brief INV-07): ``Accelerator.fit``, an opt-in measured device model (``fitted.py``): efficiency curves
+fitted to GPU microbenchmarks replace the constant MFU/MBU, and ``CostModel._fit_tc_tm`` times a step from them. None on every
+preset: every number is then bit-identical to before. Small-GPU presets T4 and L4 (Python only).
 """
 
 from __future__ import annotations
@@ -312,6 +316,9 @@ class Accelerator:
     sram_bytes: float = 0.0
     sram_bw: float = 0.0       # bytes/s
     sram_pj_per_byte: float = 0.0
+    # Brief INV-07: a fitted device model (fitted.FittedDevice) replaces the two constant efficiencies above with curves
+    # measured on a GPU. None (every preset): unchanged. See ``CostModel._fit_tc_tm``.
+    fit: object = None
 
     def format_speedup(self, fmt: str) -> float | None:
         """The compute-rate multiple of a compute format: 1.0 for BF16, None if the device has no such units."""
@@ -565,6 +572,38 @@ class CostModel:
         if self.device.sram_bytes and (self.parallel is not None or self.model.is_ced):
             raise ValueError(f"{self.device.name}: the two-tier SRAM/DRAM memory is modelled without parallelism and "
                              f"without CED (an instance of n devices is one bigger device)")
+        if self.device.fit is not None and (self.device.sram_bytes or self.parallel is not None):
+            raise ValueError(f"{self.device.name}: a fitted device model covers a single device without parallelism and "
+                             f"without the two-tier SRAM memory")
+
+    @cached_property
+    def _fit(self):
+        return self.device.fit
+
+    def _fit_tc_tm(self, flops: float, nbytes: float, shape) -> tuple[float, float]:
+        """Compute and memory time of a step from the device's fitted curves (brief INV-07; see ``fitted.py``).
+        ``shape`` is (tokens, weight bytes, KV bytes, sequences) where the caller knows it; without it the tokens are
+        taken as flops / (2 matmul params) and every byte streams at the streaming efficiency."""
+        fit, m, n = self._fit, self.model, self.n_devices
+        if shape is None:
+            tokens = max(1.0, flops / (2.0 * m.matmul_params))
+        else:
+            tokens = shape[0]
+        eff_c = fit.matmul_eff(tokens, m.d_ff, m.d_model, self.compute_speedup > 1.0)
+        tc = flops / (self.device.peak_flops * eff_c * n * self.compute_speedup)
+        bw = self.device.mem_bw * n
+        if shape is None:
+            tm = nbytes / (bw * fit.mem_stream(nbytes / n)) if nbytes > 0 else 0.0
+        else:
+            _, wb, kvb, seqs = shape
+            tm = wb / (bw * fit.mem_stream(wb / n)) if wb > 0 else 0.0
+            if kvb > 0:
+                if shape[0] == seqs:       # pure decode: attention reads each sequence's cached context
+                    eff_a = fit.attn_decode(kvb / m.kv_bytes_per_token / seqs, seqs)
+                else:
+                    eff_a = fit.mem_stream(kvb / n)
+                tm += kvb / (bw * eff_a)
+        return tc, tm
 
     @cached_property
     def tiered(self) -> bool:
@@ -671,7 +710,7 @@ class CostModel:
         t, ec, em, bound = self.step_time_raw(flops, nbytes)
         return t + self.step_overhead, ec, em, bound
 
-    def step_time_raw(self, flops: float, nbytes: float, tiers=None) -> tuple[float, float, float, str]:
+    def step_time_raw(self, flops: float, nbytes: float, tiers=None, shape=None) -> tuple[float, float, float, str]:
         """Time and energy of one step under a simple DVFS model (no per-step overhead).
 
         The compute clock runs at a fraction ``s`` of nominal (memory is unaffected).
@@ -689,7 +728,10 @@ class CostModel:
         Returns (seconds, compute joules, memory joules, bound) where bound is
         "compute", "memory" or "power".
         """
-        if tiers is None:
+        if self._fit is not None:             # a fitted device model (brief INV-07)
+            tc, tm = self._fit_tc_tm(flops, nbytes, shape)
+            ec, em = flops * self.joules_per_flop, nbytes * self.joules_per_byte
+        elif tiers is None:
             tc, tm = flops / self.flops_rate, nbytes / self.byte_rate
             ec, em = flops * self.joules_per_flop, nbytes * self.joules_per_byte
         else:                                 # two memory levels (brief INV-02): the two read in parallel
@@ -717,8 +759,8 @@ class CostModel:
             t = (ec + em) / budget
         return t, ec, em, bound
 
-    def _time(self, flops: float, nbytes: float, wbytes: float | None = None) -> StepCost:
-        t, ec, em, bound = self.step_time_raw(flops, nbytes, self._split(wbytes, nbytes) if self.tiered else None)
+    def _time(self, flops: float, nbytes: float, wbytes: float | None = None, shape=None) -> StepCost:
+        t, ec, em, bound = self.step_time_raw(flops, nbytes, self._split(wbytes, nbytes) if self.tiered else None, shape)
         return StepCost(flops, nbytes, t + self.step_overhead, bound, ec + em, ec, em)
 
     def prefill(self, prompt_lens: list[int]) -> StepCost:
@@ -740,7 +782,7 @@ class CostModel:
             return self._parallel(flops, m.weight_bytes_read(tokens), tokens * m.kv_bytes_per_token, tokens)
         wb = m.weight_bytes_read(tokens)
         nbytes = wb + tokens * m.kv_bytes_per_token
-        return self._time(flops, nbytes, wb)
+        return self._time(flops, nbytes, wb, (tokens, wb, tokens * m.kv_bytes_per_token, len(prompt_lens)))
 
     def _prefill_ced(self, prompt_lens: list[int], tokens: int) -> StepCost:
         """CED prefill (arXiv:2609.19969 section 2.2). Every prompt token runs the E encoder
@@ -798,7 +840,7 @@ class CostModel:
             return self._parallel(flops, m.weight_bytes_read(batch), (ctx + batch) * m.kv_bytes_per_token, batch)
         wb = m.weight_bytes_read(batch)
         nbytes = wb + (ctx + batch) * m.kv_bytes_per_token
-        return self._time(flops, nbytes, wb)
+        return self._time(flops, nbytes, wb, (batch, wb, (ctx + batch) * m.kv_bytes_per_token, batch))
 
     def step_mixed(self, ctx: int, batch: int, chunks) -> StepCost:
         """One forward pass that mixes ``batch`` decode rows over ``ctx`` cached positions (as
@@ -825,7 +867,8 @@ class CostModel:
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens)
         wb = m.weight_bytes_read(tokens)
-        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb)
+        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb,
+                          (tokens, wb, kv * m.kv_bytes_per_token, batch + len(chunks)))
 
     def step_spec(self, ctx: int, batch: int, c: int, chunks=()) -> StepCost:
         """The target's verify pass of speculative decoding (brief 20A2): ``batch`` rows each run ``c`` = gamma + 1
@@ -847,7 +890,8 @@ class CostModel:
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens)
         wb = m.weight_bytes_read(tokens)
-        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb)
+        return self._time(flops, wb + kv * m.kv_bytes_per_token, wb,
+                          (tokens, wb, kv * m.kv_bytes_per_token, batch + len(chunks)))
 
     @cached_property
     def stage(self) -> "CostModel":

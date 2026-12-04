@@ -389,6 +389,40 @@ Section 28 (the device presets) is always rerun. Section 29 (agent sessions) is 
 
 ---
 
+## Measured device model and projection (brief INV-07, opt-in)
+
+The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With
+`--device-model fitted:FILE` the constants are replaced by curves fitted to GPU microbenchmarks, and the power coefficients by
+fitted ones. With the option off, every number is **bit-identical** to before (`tests/test_bit_identical_inv07.py` reruns
+the digests of `tests/fixtures/inv02_golden.json`, computed before the model existed, on 15 configurations).
+
+* **Where the file comes from.** `scripts/device_bench/bench.py` in
+  [Decoder_Architecture_Explorer](https://github.com/BrendanJamesLynskey/Decoder_Architecture_Explorer) measures a GPU
+  (memory bandwidth against transfer size and for paged KV-block gathers; matmul against M, N, K in bf16 and fp8; attention;
+  host link; the real vLLM step; idle and loaded power); `fit.py` fits and writes the JSON (schema `device_fit_v1`, documented in
+  that repo's `docs/investigation.md`), with about 20% of the points held out and the error on them reported. Until a real run
+  exists no measured file is in this repository: `tests/fixtures/device_fit_synthetic_h100.json` is made of round numbers written
+  by hand, flagged `"synthetic": true`, and the simulator puts "SYNTHETIC data" in the device name of any run that uses it.
+* **How a step is timed** (`CostModel._fit_tc_tm`; the module docstring of `src/disagg_sim/fitted.py` has the forms):
+  compute time is the step's FLOPs over the peak times the matmul efficiency at M = tokens in the step, N = d_ff, K = d_model
+  (the model's largest matmul: an assumption); memory time is the weight bytes at the streaming efficiency for that transfer size
+  plus the KV bytes at the decode-attention efficiency for (context per sequence, sequences), or at the streaming efficiency in a
+  step that also prefills; the step takes the larger, plus the fitted per-step overhead (replacing `--step-overhead`). Energy uses
+  the fitted idle power with the model loaded and the fitted joules per FLOP and per byte. `--device-model` applies to every pool whose
+  device is the preset the file was fitted on, and also replaces `--host-link` by the measured pinned host-to-device
+  bandwidth and latency. Prefill attention is timed at the matmul efficiency (its curve is fitted and reported only).
+  Tensor/pipeline parallelism and the two-tier SRAM memory are refused with a fit (a `ValueError`), not silently approximated.
+* **Projection to an unmeasured device.** `--device-model fitted:h100.json --project b200` runs on the B200 preset's datasheet
+  peaks (bandwidth, FLOPs, memory, board limit, as the preset has them) and its own power coefficients, with the **H100's
+  measured efficiency curves and per-step overhead**. The assumption is that a GPU reaches the same fraction of its own peak at the
+  same shape (the same M, N, K, transfer size and context). It is not measured for the target, and the device name in every
+  report reads "B200 [projected from H100 efficiencies]". Where it is likely to be wrong: a part with a different ridge point changes
+  the shape at which a kernel stops being latency-bound, a new generation brings new kernels, and the per-step overhead is a host
+  property carried over unchanged. The check on it is a later measurement on the target (`docs/investigation.md` in the lab
+  repository, "Confirmation loop"). `--project` sets `--device` to the target.
+* **Presets** `t4`, `l4` (Python only; datasheet peaks, illustrative idle and dynamic power) and `a100-40g` are pinned in
+  `tests/test_small_gpu_presets.py`.
+
 ## Modelling assumptions (read before trusting a number)
 
 * By default a tensor-parallel group is treated as one larger device, with **no all-reduce cost**. With
@@ -428,7 +462,7 @@ Section 28 (the device presets) is always rerun. Section 29 (agent sessions) is 
 * The `sram-asic` preset is a two-level memory (SRAM, then HBM) with static placement: the weights fill the SRAM first and the
   SRAM left over holds as much of a step's KV traffic as fits. No migration, no tensor parallelism and no CED with it, and an
   instance of n chips is one bigger device. Every number is illustrative and pinned in `tests/test_agentic.py`.
-* Efficiency factors (MFU/MBU derating) are constants, not shape-dependent.
+* Efficiency factors (MFU/MBU derating) are constants, not shape-dependent, **unless the opt-in measured device model is on** (`--device-model fitted:FILE`, below). Its power coefficients are illustrative until a fit replaces them.
 * Disaggregated TPOT includes the KV transfer and decode queueing (DistServe's definition); TTFT
   does not (the first token leaves the prefill pool), except under CED with the replay on decode, where
   the first token comes from the decode pool and TTFT includes the hand-off.

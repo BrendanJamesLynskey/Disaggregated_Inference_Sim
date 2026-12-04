@@ -17,6 +17,7 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 
+from .fitted import effective_step_overhead
 from .hardware import CostModel
 from .metrics import summarise
 from .sim import SimConfig, simulate
@@ -38,7 +39,8 @@ def analytic_capacity(cfg: SimConfig, wl: Workload) -> dict:
     queueing is ignored. The minimum is the throughput ceiling; the simulator
     then finds how far below it the SLOs bite.
     """
-    cm = CostModel(cfg.model, cfg.device, cfg.devices_per_instance, cfg.step_overhead,
+    cm = CostModel(cfg.model, cfg.device, cfg.devices_per_instance,
+                   effective_step_overhead(cfg.device, cfg.step_overhead),
                    power_cap_w=cfg.power_cap_w)
     p, o = wl.prompt.mean, wl.output.mean
     # prefill: batches of whole prompts up to the token budget
