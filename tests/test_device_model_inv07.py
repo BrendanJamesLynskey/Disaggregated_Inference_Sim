@@ -192,3 +192,15 @@ def test_whole_run_with_a_fitted_device_completes_and_uses_the_fitted_overhead(f
     assert r1.instances[0].cost.idle_w == 95.0
     fast = simulate(replace(base, device=fit.apply(H100_SXM), fast_forward=True), wl())
     assert all(r.finish is not None for r in fast.requests)
+
+
+def test_report_names_the_device_model_only_when_it_is_on(capsys):
+    cli.main(["--mode", "colocated", "--model", "llama3-8b", "--devices-per-instance", "1", "--prefill", "1", "--decode", "0",
+              "--requests", "20", "--rate", "2", "--json", "--device-model", f"fitted:{FIX}", "--project", "b200"])
+    m = json.loads(capsys.readouterr().out)
+    assert "projected from H100 efficiencies" in m["device_model"]["decode"] and "SYNTHETIC" in m["device_model"]["decode"]
+    from disagg_sim.metrics import format_report
+    assert "device model" in format_report(m)
+    cli.main(["--mode", "colocated", "--model", "llama3-8b", "--devices-per-instance", "1", "--prefill", "1", "--decode", "0",
+              "--requests", "20", "--rate", "2", "--json"])
+    assert "device_model" not in json.loads(capsys.readouterr().out)

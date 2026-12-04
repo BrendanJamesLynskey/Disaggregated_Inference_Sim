@@ -91,6 +91,9 @@ def summarise(res: SimResult) -> dict:
     out = {"mode": cfg.mode}
     if cfg.heterogeneous:
         out["pools"] = pools(cfg)
+    fits = {role: cfg.pool(role)[0] for role in ("prefill", "decode") if cfg.pool(role)[0].fit is not None}
+    if fits:                                  # brief INV-07: a fitted device model is on; say so in every report
+        out["device_model"] = {role: f"{d.name}: {d.fit.label}" for role, d in fits.items()}
     out.update({
         "requests": {"completed": len(done), "rejected": len(res.rejected),
                      "measured": len(steady)},
@@ -272,6 +275,8 @@ def format_report(m: dict) -> str:
              f"{m['requests']['rejected']} rejected, sim {m['sim_time_s']:.1f}s"]
     if "pools" in m:
         lines.append(f"pools        prefill {m['pools']['prefill']}   decode {m['pools']['decode']}")
+    if "device_model" in m:
+        lines.append("device model " + "; ".join(f"{r} {v}" for r, v in m["device_model"].items()))
     lines.append("latency (ms)       mean      p50      p90      p99")
     for k in ("ttft", "tpot", "itl", "e2e"):
         d = m["latency_s"][k]
