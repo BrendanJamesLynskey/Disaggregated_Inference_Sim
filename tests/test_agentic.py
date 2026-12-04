@@ -471,3 +471,46 @@ def test_defaults_leave_agent_options_off():
     plain = chat_sessions(1.0, 40, LengthDist(100, 0.2), LengthDist(10, 0.2), seed=1, turns=3, think=1.0)
     res = simulate(replace(C8, tool_wait_kv="keep", prefix_caching=True), plain)    # no agent metadata: still just sessions
     assert all(r.finish is not None for r in plain) and all(r.energy_j == 0.0 for r in plain)
+
+
+# ── the calculator coefficients ──────────────────────────────────────────
+def test_calculator_closed_forms_reproduce_the_cost_model_on_every_system():
+    """examples/agentic_coefficients.json is what the investigation site's "Try it" calculators read: its closed forms,
+    written out here the way a calculator would, must give the stored CostModel vectors on all six model/system pairs."""
+    path = Path(__file__).parent.parent / "examples" / "agentic_coefficients.json"
+    if not path.exists():
+        pytest.skip("coefficients not generated")
+    d = json.loads(path.read_text())
+    assert len(d["systems"]) == 6 and d["schema"]["version"] == "inv02_calculator_v1"
+    checked = 0
+    for key, s in d["systems"].items():
+        m = s["model"]
+
+        def mem_time(wb, kv):
+            if s["sram_bytes"] > 0:
+                cap = s["sram_bytes"]
+                wres = min(m["weight_bytes_total"], cap)
+                from_sram = wb * (wres / m["weight_bytes_total"]) + min(kv, cap - wres)
+                return max(from_sram / s["sram_rate"], (wb + kv - from_sram) / s["byte_rate"])
+            return (wb + kv) / s["byte_rate"]
+
+        for v in s["vectors"]["prefill_chunk"]:
+            c, p0 = v["c"], v["p0"]
+            flops = 2 * m["matmul_params"] * c + 2 * m["n_layers"] * m["d_model"] * c * (2 * p0 + c + 1)
+            wb = m["weight_bytes_streamed"] + c * m["embedding_row_bytes"]
+            t = max(flops / s["flops_rate"], mem_time(wb, (p0 + c) * m["kv_bytes_per_token"]["bf16"])) + s["step_overhead_s"]
+            assert t == pytest.approx(v["time_s"], rel=1e-9), key
+            checked += 1
+        for v in s["vectors"]["decode_step"]:
+            ctx, b = v["ctx"], v["batch"]
+            flops = 2 * m["matmul_params"] * b + 4 * m["n_layers"] * m["d_model"] * (ctx + b)
+            wb = m["weight_bytes_streamed"] + b * m["embedding_row_bytes"]
+            t = max(flops / s["flops_rate"], mem_time(wb, (ctx + b) * m["kv_bytes_per_token"]["bf16"])) + s["step_overhead_s"]
+            assert t == pytest.approx(v["time_s"], rel=1e-9), key
+            checked += 1
+        for v in s["vectors"]["swap"]:
+            h = s["host_link"]
+            blocks = -(-v["tokens"] // h["block_tokens"])
+            assert blocks * h["latency_s"] + v["tokens"] * m["kv_bytes_per_token"]["bf16"] / h["bandwidth_Bps"] == pytest.approx(v["seconds"], rel=1e-12)
+            checked += 1
+    assert checked >= 6 * 10

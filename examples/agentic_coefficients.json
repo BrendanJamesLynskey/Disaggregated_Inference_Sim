@@ -1,0 +1,2847 @@
+{
+ "schema": {
+  "version": "inv02_calculator_v1",
+  "systems[model|system]": "one instance of the sweep: devices (per instance), the roofline rates of the instance as one bigger device, the SRAM level (zero on the GPUs), power coefficients, KV capacity",
+  "closed_forms": {
+   "weight_bytes_read(t)": "weight_bytes_streamed + t x embedding_row_bytes (the layers and the LM head are read in full, the input embedding is a row lookup per token); weight_bytes_total is what the weights occupy",
+   "step": "time = max(flops / flops_rate, mem_time) + step_overhead_s; mem_time = bytes / byte_rate for a one-level device, max(bytes_sram / sram_rate, bytes_dram / byte_rate) with the split below for sram-asic",
+   "prefill_chunk(p0, c)": "flops = 2 matmul_params c + 2 n_layers d_model c (2 p0 + c + 1) [prefill_lm_head='all']; bytes = weight_bytes_read + (p0 + c) kv_bytes_per_token; a prefill of a context of n tokens is prefill_chunk(0, n); the new tokens after a cached prefix of p0 tokens are prefill_chunk(p0, c)",
+   "decode_step(ctx, batch)": "flops = 2 matmul_params batch + 4 n_layers d_model (ctx + batch); bytes = weight_bytes_read + (ctx + batch) kv_bytes_per_token; ctx is the total cached context of the batch",
+   "swap(tokens)": "seconds = blocks x host_latency_s + bytes / host_bandwidth_Bps, bytes = tokens kv_bytes_per_token, blocks = ceil(tokens / 16); out and back are each this; added to the next step of the instance",
+   "sram_split": "weights fill the SRAM first: from_sram = weight_bytes_read x min(1, sram_bytes / weight_bytes_total) + min(kv_bytes, max(0, sram_bytes - weight_bytes_total)); the rest from the DRAM",
+   "energy": "dynamic J = flops x pj_per_flop + bytes x pj_per_byte (sram-asic: + bytes_sram x sram_pj_per_byte for the SRAM share); static J = idle_w x seconds",
+   "adaptive_waste": "keep = priv x expected_wait; swap = 2 swap(priv_units) x (others + priv); discard = prefill_chunk(covered, priv).time x (others + priv); priv = context tokens beyond the cached prefix, others = tokens resident in the other running requests; the smallest wins (ties: keep, swap, discard)"
+  },
+  "vectors": "expected outputs of CostModel for the calculators to reproduce: prefill_chunk, decode_step, swap",
+  "trends": "the sweep's own task-level numbers at the reference load (sessions/s) over the tool-wait scale and the shared prefix length, for the baseline-with-prefix-cache and the adaptive stack; use these for a loaded system, the closed forms are for one session alone",
+  "limits": "closed forms are one session alone on an instance (no batching, no queueing); the trends include contention"
+ },
+ "meta": {
+  "generated": "2026-12-04",
+  "simulator_commit": "d8da1fa",
+  "sweep_commit": "d8da1fa",
+  "source": "examples/agentic.json",
+  "illustrative": "sram-asic and every price are illustrative; see the simulator README"
+ },
+ "systems": {
+  "llama3-8b|h100": {
+   "devices_per_instance": 1,
+   "system": "H100-SXM",
+   "flops_rate": 543950000000000.06,
+   "byte_rate": 2680000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 100.0,
+   "pj_per_flop": 1.0,
+   "pj_per_byte": 60.0,
+   "sram_bytes": 0.0,
+   "sram_rate": 0.0,
+   "sram_pj_per_byte": 0.0,
+   "mem_capacity_bytes": 80000000000.0,
+   "kv_capacity_tokens": {
+    "bf16": 426788,
+    "fp8": 853576,
+    "int4": 1655421
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.1216090764369372,
+      "flops": 65877282127872,
+      "bytes": 15579742208.0,
+      "dynamic_j": 66.81206666035199,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 1.422154309485798,
+      "flops": 773308861644800,
+      "bytes": 19572719616.0,
+      "dynamic_j": 774.48322482176,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.08634824434598767,
+      "flops": 46697152512000,
+      "bytes": 19150372864.0,
+      "dynamic_j": 47.84617488384,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.09999163593418511,
+      "flops": 54118475366400,
+      "bytes": 28227928064.0,
+      "dynamic_j": 55.81215105024,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.013926101110447762,
+      "flops": 203964809216,
+      "bytes": 35981950976.0,
+      "dynamic_j": 2.362881867776,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.009034991092537314,
+      "flops": 46467121152,
+      "bytes": 22873776128.0,
+      "dynamic_j": 1.418893688832,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.01862246466865672,
+      "flops": 614532644864,
+      "bytes": 48568205312.0,
+      "dynamic_j": 3.528624963584,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.002363
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.04721
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.23605
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-8B",
+    "matmul_params": 7504658432,
+    "layer_params": 6979321856,
+    "n_layers": 32,
+    "d_model": 4096,
+    "vocab": 128256,
+    "weight_bytes_total": 16059990016.0,
+    "weight_bytes_streamed": 15009316864.0,
+    "embedding_row_bytes": 8192.0,
+    "kv_bytes_per_token": {
+     "bf16": 131072.0,
+     "fp8": 65536.0,
+     "int4": 33792.0
+    }
+   }
+  },
+  "llama3-8b|b200": {
+   "devices_per_instance": 1,
+   "system": "B200",
+   "flops_rate": 1237500000000000.0,
+   "byte_rate": 6400000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 140.0,
+   "pj_per_flop": 0.6,
+   "pj_per_byte": 45.0,
+   "sram_bytes": 0.0,
+   "sram_rate": 0.0,
+   "sram_pj_per_byte": 0.0,
+   "mem_capacity_bytes": 180000000000.0,
+   "kv_capacity_tokens": {
+    "bf16": 1113433,
+    "fp8": 2226867,
+    "int4": 4318773
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.053734167376058184,
+      "flops": 65877282127872,
+      "bytes": 15579742208.0,
+      "dynamic_j": 40.2274576760832,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 0.6253960498139798,
+      "flops": 773308861644800,
+      "bytes": 19572719616.0,
+      "dynamic_j": 464.8660893696,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.038235072736969695,
+      "flops": 46697152512000,
+      "bytes": 19150372864.0,
+      "dynamic_j": 28.880058286079997,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.04423210130618182,
+      "flops": 54118475366400,
+      "bytes": 28227928064.0,
+      "dynamic_j": 33.74134198272,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.00612217984,
+      "flops": 203964809216,
+      "bytes": 35981950976.0,
+      "dynamic_j": 1.7415666794495999,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.0040740275200000006,
+      "flops": 46467121152,
+      "bytes": 22873776128.0,
+      "dynamic_j": 1.0572001984512,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.00808878208,
+      "flops": 614532644864,
+      "bytes": 48568205312.0,
+      "dynamic_j": 2.5542888259584,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.002363
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.04721
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.23605
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-8B",
+    "matmul_params": 7504658432,
+    "layer_params": 6979321856,
+    "n_layers": 32,
+    "d_model": 4096,
+    "vocab": 128256,
+    "weight_bytes_total": 16059990016.0,
+    "weight_bytes_streamed": 15009316864.0,
+    "embedding_row_bytes": 8192.0,
+    "kv_bytes_per_token": {
+     "bf16": 131072.0,
+     "fp8": 65536.0,
+     "int4": 33792.0
+    }
+   }
+  },
+  "llama3-8b|sram-asic": {
+   "devices_per_instance": 8,
+   "system": "SRAM-ASIC (illustrative)",
+   "flops_rate": 4400000000000000.5,
+   "byte_rate": 5120000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 480.0,
+   "pj_per_flop": 0.28,
+   "pj_per_byte": 45.0,
+   "sram_bytes": 8589934592,
+   "sram_rate": 256000000000000.0,
+   "sram_pj_per_byte": 2.184,
+   "mem_capacity_bytes": 196589934592.0,
+   "kv_capacity_tokens": {
+    "bf16": 1227347,
+    "fp8": 2454695,
+    "int4": 4760622
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.015472109574516363,
+      "flops": 65877282127872,
+      "bytes": 15579742208.0,
+      "dynamic_j": 18.802233589331113,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 0.1762520140101818,
+      "flops": 773308861644800,
+      "bytes": 19572719616.0,
+      "dynamic_j": 217.0573808737821,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.011112989207272727,
+      "flops": 46697152512000,
+      "bytes": 19150372864.0,
+      "dynamic_j": 13.59296269473956,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.012799653492363635,
+      "flops": 54118475366400,
+      "bytes": 28227928064.0,
+      "dynamic_j": 16.07955440032627,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.005959755889057195,
+      "flops": 203964809216,
+      "bytes": 35981950976.0,
+      "dynamic_j": 1.3325710572189329,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.0033995714795507963,
+      "flops": 46467121152,
+      "bytes": 22873776128.0,
+      "dynamic_j": 0.6986051496245601,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.00841798815022199,
+      "flops": 614532644864,
+      "bytes": 48568205312.0,
+      "dynamic_j": 2.0139069938396403,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.002363
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.04721
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.23605
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-8B",
+    "matmul_params": 7504658432,
+    "layer_params": 6979321856,
+    "n_layers": 32,
+    "d_model": 4096,
+    "vocab": 128256,
+    "weight_bytes_total": 16059990016.0,
+    "weight_bytes_streamed": 15009316864.0,
+    "embedding_row_bytes": 8192.0,
+    "kv_bytes_per_token": {
+     "bf16": 131072.0,
+     "fp8": 65536.0,
+     "int4": 33792.0
+    }
+   }
+  },
+  "llama3-70b|h100": {
+   "devices_per_instance": 4,
+   "system": "H100-SXM",
+   "flops_rate": 2175800000000000.2,
+   "byte_rate": 10720000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 400.0,
+   "pj_per_flop": 1.0,
+   "pj_per_byte": 60.0,
+   "sram_bytes": 0.0,
+   "sram_rate": 0.0,
+   "sram_pj_per_byte": 0.0,
+   "mem_capacity_bytes": 320000000000.0,
+   "kv_capacity_tokens": {
+    "bf16": 448288,
+    "fp8": 896577,
+    "int4": 1738816
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.27228676619706954,
+      "flops": 591353645891584,
+      "bytes": 140412715008.0,
+      "dynamic_j": 599.7784087920639,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 2.740771252064432,
+      "flops": 5962282190241792,
+      "bytes": 150277718016.0,
+      "dynamic_j": 5971.298853322752,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.15190225635444432,
+      "flops": 329421029376000,
+      "bytes": 149349924864.0,
+      "dynamic_j": 338.38202486783996,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.14838025207610991,
+      "flops": 321757852467200,
+      "bytes": 172046680064.0,
+      "dynamic_j": 332.08065327104,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.0183577408,
+      "flops": 1531478802432,
+      "bytes": 191434981376.0,
+      "dynamic_j": 13.017577684992,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.015300799713432836,
+      "flops": 296292450304,
+      "bytes": 158664572928.0,
+      "dynamic_j": 9.816166825984,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.021292958853731343,
+      "flops": 5119282249728,
+      "bytes": 222900518912.0,
+      "dynamic_j": 18.493313384448,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.005435000000000001
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.10865000000000001
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.54325
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-70B",
+    "matmul_params": 69501714432,
+    "layer_params": 68451041280,
+    "n_layers": 80,
+    "d_model": 8192,
+    "vocab": 128256,
+    "weight_bytes_total": 141104775168.0,
+    "weight_bytes_streamed": 139003428864.0,
+    "embedding_row_bytes": 16384.0,
+    "kv_bytes_per_token": {
+     "bf16": 327680.0,
+     "fp8": 163840.0,
+     "int4": 84480.0
+    }
+   }
+  },
+  "llama3-70b|b200": {
+   "devices_per_instance": 2,
+   "system": "B200",
+   "flops_rate": 2475000000000000.0,
+   "byte_rate": 12800000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 280.0,
+   "pj_per_flop": 0.6,
+   "pj_per_byte": 45.0,
+   "sram_bytes": 0.0,
+   "sram_rate": 0.0,
+   "sram_pj_per_byte": 0.0,
+   "mem_capacity_bytes": 360000000000.0,
+   "kv_capacity_tokens": {
+    "bf16": 558151,
+    "fp8": 1116303,
+    "int4": 2164952
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.2394307660168016,
+      "flops": 591353645891584,
+      "bytes": 140412715008.0,
+      "dynamic_j": 361.1307597103104,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 2.409502905148199,
+      "flops": 5962282190241792,
+      "bytes": 150277718016.0,
+      "dynamic_j": 3584.131811455795,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.13359940580848484,
+      "flops": 329421029376000,
+      "bytes": 149349924864.0,
+      "dynamic_j": 204.37336424448,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.1305031727140202,
+      "flops": 321757852467200,
+      "bytes": 172046680064.0,
+      "dynamic_j": 200.79681208319997,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.01545585792,
+      "flops": 1531478802432,
+      "bytes": 191434981376.0,
+      "dynamic_j": 9.5334614433792,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.01289566976,
+      "flops": 296292450304,
+      "bytes": 158664572928.0,
+      "dynamic_j": 7.3176812519424,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.01791410304,
+      "flops": 5119282249728,
+      "bytes": 222900518912.0,
+      "dynamic_j": 13.1020927008768,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.005435000000000001
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.10865000000000001
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.54325
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-70B",
+    "matmul_params": 69501714432,
+    "layer_params": 68451041280,
+    "n_layers": 80,
+    "d_model": 8192,
+    "vocab": 128256,
+    "weight_bytes_total": 141104775168.0,
+    "weight_bytes_streamed": 139003428864.0,
+    "embedding_row_bytes": 16384.0,
+    "kv_bytes_per_token": {
+     "bf16": 327680.0,
+     "fp8": 163840.0,
+     "int4": 84480.0
+    }
+   }
+  },
+  "llama3-70b|sram-asic": {
+   "devices_per_instance": 64,
+   "system": "SRAM-ASIC (illustrative)",
+   "flops_rate": 3.5200000000000004e+16,
+   "byte_rate": 40960000000000.0,
+   "step_overhead_s": 0.0005,
+   "idle_w": 3840.0,
+   "pj_per_flop": 0.28,
+   "pj_per_byte": 45.0,
+   "sram_bytes": 68719476736,
+   "sram_rate": 2048000000000000.0,
+   "sram_pj_per_byte": 2.184,
+   "mem_capacity_bytes": 1572719476736.0,
+   "kv_capacity_tokens": {
+    "bf16": 3888985,
+    "fp8": 7777970,
+    "int4": 15084549
+   },
+   "host_link": {
+    "name": "PCIe Gen5 x16",
+    "bandwidth_Bps": 64000000000.0,
+    "latency_s": 5e-06,
+    "block_tokens": 16,
+    "pj_per_bit": 6.0
+   },
+   "vectors": {
+    "prefill_chunk": [
+     {
+      "p0": 0,
+      "c": 4096,
+      "time_s": 0.017299819485556363,
+      "flops": 591353645891584,
+      "bytes": 140412715008.0,
+      "dynamic_j": 168.99771748713886,
+      "bound": "compute"
+     },
+     {
+      "p0": 0,
+      "c": 32768,
+      "time_s": 0.1698830167682327,
+      "flops": 5962282190241792,
+      "bytes": 150277718016.0,
+      "dynamic_j": 1673.2918396410869,
+      "bound": "compute"
+     },
+     {
+      "p0": 30000,
+      "c": 1500,
+      "time_s": 0.009858551970909091,
+      "flops": 329421029376000,
+      "bytes": 149349924864.0,
+      "dynamic_j": 96.05964619444491,
+      "bound": "compute"
+     },
+     {
+      "p0": 100000,
+      "c": 800,
+      "time_s": 0.009640848081454545,
+      "flops": 321757852467200,
+      "bytes": 172046680064.0,
+      "dynamic_j": 94.9355497894758,
+      "bound": "compute"
+     }
+    ],
+    "decode_step": [
+     {
+      "ctx": 160000,
+      "batch": 8,
+      "time_s": 0.0035209672380001186,
+      "flops": 1531478802432,
+      "bytes": 191434981376.0,
+      "dynamic_j": 6.144909298426392,
+      "bound": "memory"
+     },
+     {
+      "ctx": 60000,
+      "batch": 1,
+      "time_s": 0.002720909801628916,
+      "flops": 296292450304,
+      "bytes": 158664572928.0,
+      "dynamic_j": 4.324391131125501,
+      "bound": "memory"
+     },
+     {
+      "ctx": 256000,
+      "batch": 32,
+      "time_s": 0.004289164162701385,
+      "flops": 5119282249728,
+      "bytes": 222900518912.0,
+      "dynamic_j": 8.565435253515162,
+      "bound": "memory"
+     }
+    ],
+    "swap": [
+     {
+      "tokens": 1000,
+      "seconds": 0.005435000000000001
+     },
+     {
+      "tokens": 20000,
+      "seconds": 0.10865000000000001
+     },
+     {
+      "tokens": 100000,
+      "seconds": 0.54325
+     }
+    ]
+   },
+   "model": {
+    "name": "Llama-3-70B",
+    "matmul_params": 69501714432,
+    "layer_params": 68451041280,
+    "n_layers": 80,
+    "d_model": 8192,
+    "vocab": 128256,
+    "weight_bytes_total": 141104775168.0,
+    "weight_bytes_streamed": 139003428864.0,
+    "embedding_row_bytes": 16384.0,
+    "kv_bytes_per_token": {
+     "bf16": 327680.0,
+     "fp8": 163840.0,
+     "int4": 84480.0
+    }
+   }
+  }
+ },
+ "presets": {
+  "agent": {
+   "mean_tool_wait_s": 2.387305330951608,
+   "ttft_slo": 2.0,
+   "tpot_slo": 0.03
+  },
+  "agent-measured": {
+   "mean_tool_wait_s": 4.1324963125,
+   "ttft_slo": 2.0,
+   "tpot_slo": 0.03
+  }
+ },
+ "retry_model": {
+  "p_parse_assumption": 0.05,
+  "max_retries_assumption": 3,
+  "rule": "an unstructured step fails to parse with probability p and is retried; a structured (masked) step never fails; expected attempts of an unstructured step (1 - p^(R+1)) / (1 - p), cost per successful task = total cost / successes"
+ },
+ "reference_rate_sessions_per_s": 0.1,
+ "usd_per_device_hour": {
+  "h100": 3.0,
+  "b200": 5.0,
+  "sram-asic": 2.0
+ },
+ "trends": {
+  "tool_wait": [
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.13925854350984293,
+    "latency_s": {
+     "mean": 344.29281522930575,
+     "p50": 189.86765935075633,
+     "p95": 1033.3190400465692,
+     "p99": 1035.7109469337445
+    },
+    "usd_per_successful_task": 0.1129571808095245,
+    "energy_j_p50": 18809.307595140526,
+    "tok_s_user_p50": 72.61324373334075,
+    "tok_s_device": 363.2115533738909
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.2581053205767337,
+    "latency_s": {
+     "mean": 377.16040935356943,
+     "p50": 208.1489963627817,
+     "p95": 1144.711171373216,
+     "p99": 1144.7545447783016
+    },
+    "usd_per_successful_task": 0.1171779158212763,
+    "energy_j_p50": 20349.11731327029,
+    "tok_s_user_p50": 76.83418173315924,
+    "tok_s_device": 356.97691518667665
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.4434165277955309,
+    "latency_s": {
+     "mean": 449.90997780900864,
+     "p50": 260.3058882982609,
+     "p95": 1359.2534278734981,
+     "p99": 1371.7775295062456
+    },
+    "usd_per_successful_task": 0.12784262361534854,
+    "energy_j_p50": 23556.160896726728,
+    "tok_s_user_p50": 83.29484896472948,
+    "tok_s_device": 324.05564361076927
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.6557637372980415,
+    "latency_s": {
+     "mean": 617.2087957652996,
+     "p50": 373.19147516424744,
+     "p95": 1858.0663663669063,
+     "p99": 1915.8333323550753
+    },
+    "usd_per_successful_task": 0.1451886878339514,
+    "energy_j_p50": 29787.990198250314,
+    "tok_s_user_p50": 93.9157448828289,
+    "tok_s_device": 266.59722746702664
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.8129248892697802,
+    "latency_s": {
+     "mean": 995.3118568553651,
+     "p50": 618.5407557947987,
+     "p95": 2956.387658366968,
+     "p99": 3107.5303423955393
+    },
+    "usd_per_successful_task": 0.16769524204153427,
+    "energy_j_p50": 43349.06813064306,
+    "tok_s_user_p50": 107.6374355380125,
+    "tok_s_device": 180.2388436192331
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.13668444592425655,
+    "latency_s": {
+     "mean": 350.4949678358899,
+     "p50": 179.48597892052834,
+     "p95": 1045.768589747399,
+     "p99": 1078.9253379346237
+    },
+    "usd_per_successful_task": 0.10909425909725232,
+    "energy_j_p50": 17828.766735605273,
+    "tok_s_user_p50": 71.20608347265187,
+    "tok_s_device": 370.8218094579022
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.24700606549389814,
+    "latency_s": {
+     "mean": 394.8636784495222,
+     "p50": 201.4285664414669,
+     "p95": 1243.620621575433,
+     "p99": 1259.8582057884175
+    },
+    "usd_per_successful_task": 0.11852725300085827,
+    "energy_j_p50": 19456.889573102148,
+    "tok_s_user_p50": 71.34295007951187,
+    "tok_s_device": 356.9571802143542
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.39644468762327767,
+    "latency_s": {
+     "mean": 496.5381429387404,
+     "p50": 264.810077992402,
+     "p95": 1507.0389630790617,
+     "p99": 1513.1005435858872
+    },
+    "usd_per_successful_task": 0.13996442544461957,
+    "energy_j_p50": 22245.928867107905,
+    "tok_s_user_p50": 75.37330319668146,
+    "tok_s_device": 303.6460208854331
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.594929427914812,
+    "latency_s": {
+     "mean": 672.0813211082364,
+     "p50": 392.0585780250988,
+     "p95": 2038.1742284828747,
+     "p99": 2086.406977452663
+    },
+    "usd_per_successful_task": 0.15404965347901317,
+    "energy_j_p50": 28134.340827553737,
+    "tok_s_user_p50": 82.49075096957176,
+    "tok_s_device": 258.5335603519062
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.7827367400420525,
+    "latency_s": {
+     "mean": 1033.6517877301897,
+     "p50": 628.3064305515786,
+     "p95": 3089.214242564047,
+     "p99": 3230.5691136688915
+    },
+    "usd_per_successful_task": 0.1746828147111608,
+    "energy_j_p50": 41717.443079295,
+    "tok_s_user_p50": 94.83629832421109,
+    "tok_s_device": 175.19865019314048
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.3035419995742994,
+    "latency_s": {
+     "mean": 161.16509932271762,
+     "p50": 85.97353403502592,
+     "p95": 503.03543286698243,
+     "p99": 504.22645687427274
+    },
+    "usd_per_successful_task": 0.09657186758048512,
+    "energy_j_p50": 17163.289393629435,
+    "tok_s_user_p50": 182.1194944378374,
+    "tok_s_device": 631.150818880689
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.49425924581779207,
+    "latency_s": {
+     "mean": 201.9824956322427,
+     "p50": 114.69916480704092,
+     "p95": 619.53221894674,
+     "p99": 629.6397625766544
+    },
+    "usd_per_successful_task": 0.10435489206632394,
+    "energy_j_p50": 19366.567166721168,
+    "tok_s_user_p50": 200.24252086198163,
+    "tok_s_device": 469.5475077733391
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.693226993703968,
+    "latency_s": {
+     "mean": 291.7490458916641,
+     "p50": 177.699169161771,
+     "p95": 877.2361447582794,
+     "p99": 907.0915269343462
+    },
+    "usd_per_successful_task": 0.11784629034122959,
+    "energy_j_p50": 23733.525344763868,
+    "tok_s_user_p50": 221.3176632940196,
+    "tok_s_device": 406.74997572193934
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.8324997624393341,
+    "latency_s": {
+     "mean": 485.8662205499051,
+     "p50": 302.7083187085717,
+     "p95": 1441.6949859764366,
+     "p99": 1515.9025524196236
+    },
+    "usd_per_successful_task": 0.13080585802459924,
+    "energy_j_p50": 31905.820863365298,
+    "tok_s_user_p50": 243.4507445412521,
+    "tok_s_device": 285.03126417831385
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.9134318883395309,
+    "latency_s": {
+     "mean": 883.991867449471,
+     "p50": 555.0047250780158,
+     "p95": 2598.3035513011723,
+     "p99": 2754.7511390164564
+    },
+    "usd_per_successful_task": 0.1435911907018114,
+    "energy_j_p50": 47550.20911601292,
+    "tok_s_user_p50": 255.34300123248187,
+    "tok_s_device": 189.9073951321356
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.29479257509534923,
+    "latency_s": {
+     "mean": 167.27057251734334,
+     "p50": 87.73923658364731,
+     "p95": 539.9817660314221,
+     "p99": 548.8208737683173
+    },
+    "usd_per_successful_task": 0.10167481879612918,
+    "energy_j_p50": 16204.478939605046,
+    "tok_s_user_p50": 182.80037273078332,
+    "tok_s_device": 631.1014495284596
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.46821354811692817,
+    "latency_s": {
+     "mean": 212.99761794099257,
+     "p50": 117.14252106478241,
+     "p95": 664.087476649999,
+     "p99": 683.7136313881975
+    },
+    "usd_per_successful_task": 0.10936577977269181,
+    "energy_j_p50": 18192.24089325194,
+    "tok_s_user_p50": 193.0542209708017,
+    "tok_s_device": 466.78453223517556
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.6474587751409728,
+    "latency_s": {
+     "mean": 311.64275022655744,
+     "p50": 182.63954291969793,
+     "p95": 954.1094327977291,
+     "p99": 987.6183714678244
+    },
+    "usd_per_successful_task": 0.12857002037214135,
+    "energy_j_p50": 22507.069772145325,
+    "tok_s_user_p50": 201.49610763430007,
+    "tok_s_device": 405.48264916534384
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.7834636571649088,
+    "latency_s": {
+     "mean": 516.289879838768,
+     "p50": 312.6050846621089,
+     "p95": 1552.8291867247003,
+     "p99": 1627.9327103903286
+    },
+    "usd_per_successful_task": 0.14695713194015095,
+    "energy_j_p50": 29668.7073823476,
+    "tok_s_user_p50": 207.13833844974482,
+    "tok_s_device": 273.278216892019
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.886288571999187,
+    "latency_s": {
+     "mean": 911.4068760236431,
+     "p50": 565.1562282022962,
+     "p95": 2702.722140740658,
+     "p99": 2868.1879414954474
+    },
+    "usd_per_successful_task": 0.1654745580750095,
+    "energy_j_p50": 45869.73497269727,
+    "tok_s_user_p50": 232.8618044949032,
+    "tok_s_device": 187.4988462527262
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.3504442215343585,
+    "latency_s": {
+     "mean": 141.52413939603673,
+     "p50": 72.35699368882567,
+     "p95": 453.8314605442188,
+     "p99": 458.90280232571195
+    },
+    "usd_per_successful_task": 0.27736569296936076,
+    "energy_j_p50": 24425.807645796813,
+    "tok_s_user_p50": 212.0613262188379,
+    "tok_s_device": 49.587733975308275
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.5467272797879126,
+    "latency_s": {
+     "mean": 183.04933734841333,
+     "p50": 100.01855874702383,
+     "p95": 564.567333724988,
+     "p99": 581.1631164599255
+    },
+    "usd_per_successful_task": 0.2947780251173731,
+    "energy_j_p50": 30299.83616465463,
+    "tok_s_user_p50": 240.94247368999996,
+    "tok_s_device": 61.125539224567255
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.7392158317400623,
+    "latency_s": {
+     "mean": 273.4509073539459,
+     "p50": 162.91339734009298,
+     "p95": 826.2061336052142,
+     "p99": 862.0265411915647
+    },
+    "usd_per_successful_task": 0.3234181974180978,
+    "energy_j_p50": 43188.12840677444,
+    "tok_s_user_p50": 278.11644020164596,
+    "tok_s_device": 52.735068611899045
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.8643222005835403,
+    "latency_s": {
+     "mean": 467.64985344721055,
+     "p50": 288.98991068937386,
+     "p95": 1389.601242974973,
+     "p99": 1468.2203348684823
+    },
+    "usd_per_successful_task": 0.35219546874556357,
+    "energy_j_p50": 67839.04619439696,
+    "tok_s_user_p50": 302.6299987819857,
+    "tok_s_device": 37.77770108197858
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.9307566597875362,
+    "latency_s": {
+     "mean": 867.2045237155988,
+     "p50": 541.995291455229,
+     "p95": 2551.4633444547844,
+     "p99": 2715.5415188954935
+    },
+    "usd_per_successful_task": 0.37101625235279145,
+    "energy_j_p50": 116577.81155057007,
+    "tok_s_user_p50": 321.6575627105307,
+    "tok_s_device": 24.12654137249804
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.31864091250556315,
+    "latency_s": {
+     "mean": 154.47022832822822,
+     "p50": 79.74602706043292,
+     "p95": 499.99833511421457,
+     "p99": 521.2006175648502
+    },
+    "usd_per_successful_task": 0.29669211993248035,
+    "energy_j_p50": 26063.983783921387,
+    "tok_s_user_p50": 202.1718654268711,
+    "tok_s_device": 86.7067891265355
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.5104043379502877,
+    "latency_s": {
+     "mean": 196.03942503257989,
+     "p50": 104.83594223668376,
+     "p95": 616.3066973697945,
+     "p99": 648.361041302248
+    },
+    "usd_per_successful_task": 0.32083869582127666,
+    "energy_j_p50": 31288.2381291822,
+    "tok_s_user_p50": 218.7297685835118,
+    "tok_s_device": 61.53612092475917
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.6851070748939182,
+    "latency_s": {
+     "mean": 294.7833574877871,
+     "p50": 169.05070040018518,
+     "p95": 906.5312001676857,
+     "p99": 941.801685397011
+    },
+    "usd_per_successful_task": 0.36890395954720895,
+    "energy_j_p50": 43606.79369698587,
+    "tok_s_user_p50": 234.09816358341502,
+    "tok_s_device": 50.4497596928951
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.8077142004662894,
+    "latency_s": {
+     "mean": 500.2581331472301,
+     "p50": 299.88429870352775,
+     "p95": 1512.0751899821917,
+     "p99": 1589.7197671682025
+    },
+    "usd_per_successful_task": 0.4197135260287979,
+    "energy_j_p50": 69031.74904934924,
+    "tok_s_user_p50": 245.99417442083362,
+    "tok_s_device": 37.47302530409265
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.9021520558591118,
+    "latency_s": {
+     "mean": 895.0771464011927,
+     "p50": 549.5843537720637,
+     "p95": 2657.153417315948,
+     "p99": 2827.286726355938
+    },
+    "usd_per_successful_task": 0.4586986036049071,
+    "energy_j_p50": 117773.1919909978,
+    "tok_s_user_p50": 286.174758926933,
+    "tok_s_device": 23.93854454716155
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.10154013785257802,
+    "latency_s": {
+     "mean": 471.63483397724184,
+     "p50": 307.9437957217075,
+     "p95": 1361.4088557638802,
+     "p99": 1396.788151322339
+    },
+    "usd_per_successful_task": 0.5972192614354149,
+    "energy_j_p50": 113933.77417281076,
+    "tok_s_user_p50": 50.47573078888177,
+    "tok_s_device": 70.85242214960765
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.18987619925449828,
+    "latency_s": {
+     "mean": 509.3747282410594,
+     "p50": 325.72059487516424,
+     "p95": 1487.6885514929809,
+     "p99": 1513.59352839991
+    },
+    "usd_per_successful_task": 0.6235137580199636,
+    "energy_j_p50": 118658.24874020458,
+    "tok_s_user_p50": 51.310489844248366,
+    "tok_s_device": 66.85563974197669
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.3342968679985268,
+    "latency_s": {
+     "mean": 587.6355272101931,
+     "p50": 369.73102519429676,
+     "p95": 1745.2729624294968,
+     "p99": 1759.0353339906221
+    },
+    "usd_per_successful_task": 0.681869517179227,
+    "energy_j_p50": 133385.6924968307,
+    "tok_s_user_p50": 53.40772181045331,
+    "tok_s_device": 67.07376190550595
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.5272467121111021,
+    "latency_s": {
+     "mean": 759.6266125611273,
+     "p50": 476.01390685404806,
+     "p95": 2262.7440163305737,
+     "p99": 2294.050127361372
+    },
+    "usd_per_successful_task": 0.7909067004367557,
+    "energy_j_p50": 162825.3707152626,
+    "tok_s_user_p50": 56.88415477964947,
+    "tok_s_device": 56.86728840301352
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.7148109376274496,
+    "latency_s": {
+     "mean": 1134.153856569456,
+     "p50": 720.1121699543744,
+     "p95": 3357.088605711733,
+     "p99": 3474.120540339493
+    },
+    "usd_per_successful_task": 0.967811790681109,
+    "energy_j_p50": 222369.36468577918,
+    "tok_s_user_p50": 61.24800426568911,
+    "tok_s_device": 38.48312516976699
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.10338669308990933,
+    "latency_s": {
+     "mean": 467.32820922940675,
+     "p50": 304.7419000039223,
+     "p95": 1376.082459633119,
+     "p99": 1434.679676119396
+    },
+    "usd_per_successful_task": 0.5467239200171239,
+    "energy_j_p50": 107006.57784530622,
+    "tok_s_user_p50": 50.94231840473603,
+    "tok_s_device": 75.01311564494887
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.19043223229062625,
+    "latency_s": {
+     "mean": 508.49006365056806,
+     "p50": 314.18166385624806,
+     "p95": 1521.4850534263978,
+     "p99": 1564.0153925664365
+    },
+    "usd_per_successful_task": 0.5978308938601996,
+    "energy_j_p50": 114971.84157070622,
+    "tok_s_user_p50": 52.46434901210893,
+    "tok_s_device": 70.26788085980905
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.3215818250248842,
+    "latency_s": {
+     "mean": 612.5942785887288,
+     "p50": 362.81118095210337,
+     "p95": 1878.4650292328658,
+     "p99": 1917.1742249531142
+    },
+    "usd_per_successful_task": 0.6771045348551736,
+    "energy_j_p50": 124104.66491437866,
+    "tok_s_user_p50": 51.91662841083005,
+    "tok_s_device": 68.23665939303555
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.47480429828242193,
+    "latency_s": {
+     "mean": 838.9987283029556,
+     "p50": 491.47069363764257,
+     "p95": 2550.4086511323976,
+     "p99": 2568.464959678964
+    },
+    "usd_per_successful_task": 0.8451711908514807,
+    "energy_j_p50": 151859.7403529717,
+    "tok_s_user_p50": 49.82536679089169,
+    "tok_s_device": 56.186171311803115
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.6593830238920119,
+    "latency_s": {
+     "mean": 1229.7069226960618,
+     "p50": 751.0489747489935,
+     "p95": 3686.297100040349,
+     "p99": 3797.4930254287865
+    },
+    "usd_per_successful_task": 1.0389872231647284,
+    "energy_j_p50": 211385.69174639945,
+    "tok_s_user_p50": 52.386879875063315,
+    "tok_s_device": 36.79437692646105
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.11758916945246024,
+    "latency_s": {
+     "mean": 405.1939989095774,
+     "p50": 259.72422907229,
+     "p95": 1175.8313294318657,
+     "p99": 1198.1624480563971
+    },
+    "usd_per_successful_task": 0.4291825773697185,
+    "energy_j_p50": 77014.08305056495,
+    "tok_s_user_p50": 60.41889154109298,
+    "tok_s_device": 163.96824846529918
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.21931671205315628,
+    "latency_s": {
+     "mean": 440.75602060501427,
+     "p50": 282.65356789489624,
+     "p95": 1299.0002740809139,
+     "p99": 1315.7678159437098
+    },
+    "usd_per_successful_task": 0.45116809402844205,
+    "energy_j_p50": 83196.10983408512,
+    "tok_s_user_p50": 61.800463969911,
+    "tok_s_device": 151.50573329637567
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.38108293676413435,
+    "latency_s": {
+     "mean": 520.5842542493692,
+     "p50": 322.64724449485095,
+     "p95": 1552.537199176581,
+     "p99": 1553.195303652707
+    },
+    "usd_per_successful_task": 0.4976112544169877,
+    "energy_j_p50": 91964.66954214271,
+    "tok_s_user_p50": 64.40635600255567,
+    "tok_s_device": 136.61208087427508
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.5737161370575987,
+    "latency_s": {
+     "mean": 698.6247518737965,
+     "p50": 439.86205863829423,
+     "p95": 2074.904989155968,
+     "p99": 2120.744966467609
+    },
+    "usd_per_successful_task": 0.5917252241430409,
+    "energy_j_p50": 115973.51160979921,
+    "tok_s_user_p50": 69.19556797626704,
+    "tok_s_device": 123.21617365842964
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.7490438120724235,
+    "latency_s": {
+     "mean": 1081.2108327930373,
+     "p50": 686.9317180246835,
+     "p95": 3194.673138368551,
+     "p99": 3317.752418685805
+    },
+    "usd_per_successful_task": 0.7145811418507193,
+    "energy_j_p50": 159454.97544585203,
+    "tok_s_user_p50": 73.5022729960371,
+    "tok_s_device": 79.9655151225493
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.1205138084803757,
+    "latency_s": {
+     "mean": 398.16305720729764,
+     "p50": 239.27169243140617,
+     "p95": 1173.3730235092708,
+     "p99": 1213.8863579487038
+    },
+    "usd_per_successful_task": 0.4075611852018538,
+    "energy_j_p50": 73790.58882957812,
+    "tok_s_user_p50": 62.08977559615896,
+    "tok_s_device": 172.01581441120214
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.21860843569082988,
+    "latency_s": {
+     "mean": 439.5975965221147,
+     "p50": 269.1204746405726,
+     "p95": 1334.8616696871536,
+     "p99": 1365.0327496260766
+    },
+    "usd_per_successful_task": 0.43463507074415364,
+    "energy_j_p50": 77757.24933712378,
+    "tok_s_user_p50": 62.7377926967211,
+    "tok_s_device": 158.5223215067237
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.3719860081055982,
+    "latency_s": {
+     "mean": 535.2060262394449,
+     "p50": 325.64251005093604,
+     "p95": 1633.9695759203885,
+     "p99": 1643.5331076585462
+    },
+    "usd_per_successful_task": 0.48411350045398654,
+    "energy_j_p50": 85662.8362585402,
+    "tok_s_user_p50": 63.21003819607134,
+    "tok_s_device": 142.07201015665473
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.5202078349546667,
+    "latency_s": {
+     "mean": 767.728275540579,
+     "p50": 453.30277885255697,
+     "p95": 2323.2916091737115,
+     "p99": 2362.475619475661
+    },
+    "usd_per_successful_task": 0.6303761587212068,
+    "energy_j_p50": 109685.6166214406,
+    "tok_s_user_p50": 61.41726761906867,
+    "tok_s_device": 119.6913804451689
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.6967568345824315,
+    "latency_s": {
+     "mean": 1162.6843059015637,
+     "p50": 716.6193192063604,
+     "p95": 3489.429273841759,
+     "p99": 3585.2694386890585
+    },
+    "usd_per_successful_task": 0.7788590903704788,
+    "energy_j_p50": 151463.27921354183,
+    "tok_s_user_p50": 62.673565665700465,
+    "tok_s_device": 76.86246721926425
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 0.25,
+    "tool_wait_frac": 0.4510491420402795,
+    "latency_s": {
+     "mean": 110.53993041284517,
+     "p50": 64.57401328267584,
+     "p95": 341.7138315612695,
+     "p99": 342.30476581441786
+    },
+    "usd_per_successful_task": 1.6987340680925356,
+    "energy_j_p50": 183894.69449185138,
+    "tok_s_user_p50": 328.72303697359,
+    "tok_s_device": 11.710951865914678
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 0.5,
+    "tool_wait_frac": 0.6436838621914278,
+    "latency_s": {
+     "mean": 157.45132501642715,
+     "p50": 97.2936822143395,
+     "p95": 474.1926614870048,
+     "p99": 486.16794095493265
+    },
+    "usd_per_successful_task": 1.8950347555593865,
+    "energy_j_p50": 235424.9121348818,
+    "tok_s_user_p50": 345.2708043742687,
+    "tok_s_device": 8.872323630289378
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 1.0,
+    "tool_wait_frac": 0.7918017833163274,
+    "latency_s": {
+     "mean": 255.6466838167901,
+     "p50": 160.4659404255854,
+     "p95": 758.1888569530116,
+     "p99": 792.8144453651823
+    },
+    "usd_per_successful_task": 2.1505269593902248,
+    "energy_j_p50": 337203.4433317334,
+    "tok_s_user_p50": 363.9558769764539,
+    "tok_s_device": 6.877072117142138
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 2.0,
+    "tool_wait_frac": 0.887667201623764,
+    "latency_s": {
+     "mean": 455.17835963237326,
+     "p50": 287.2852545882371,
+     "p95": 1338.0648165730909,
+     "p99": 1413.1235796269295
+    },
+    "usd_per_successful_task": 2.3797782913158523,
+    "energy_j_p50": 532800.8370259784,
+    "tok_s_user_p50": 373.46406345455955,
+    "tok_s_device": 4.7529321593831355
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 4.0,
+    "tool_wait_frac": 0.9414274566307571,
+    "latency_s": {
+     "mean": 857.1255035973506,
+     "p50": 541.1192511870084,
+     "p95": 2506.2608726041212,
+     "p99": 2662.3963715818677
+    },
+    "usd_per_successful_task": 2.5163552190578486,
+    "energy_j_p50": 924192.7773563955,
+    "tok_s_user_p50": 380.3516713984445,
+    "tok_s_device": 3.010403615807912
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 0.25,
+    "tool_wait_frac": 0.4260062828829284,
+    "latency_s": {
+     "mean": 117.66020860429907,
+     "p50": 66.80018770244378,
+     "p95": 384.8472700551554,
+     "p99": 396.132311428341
+    },
+    "usd_per_successful_task": 1.7583875454154196,
+    "energy_j_p50": 189450.77734683,
+    "tok_s_user_p50": 322.59554961685586,
+    "tok_s_device": 11.385772105329401
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 0.5,
+    "tool_wait_frac": 0.6066289983385569,
+    "latency_s": {
+     "mean": 166.44587064815383,
+     "p50": 98.05845303919423,
+     "p95": 523.2623747725801,
+     "p99": 550.8881966164711
+    },
+    "usd_per_successful_task": 1.974695428024106,
+    "energy_j_p50": 242858.01085426164,
+    "tok_s_user_p50": 337.88374874771733,
+    "tok_s_device": 8.78918753773782
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 1.0,
+    "tool_wait_frac": 0.7594336393833274,
+    "latency_s": {
+     "mean": 266.54416750069913,
+     "p50": 161.35218238705943,
+     "p95": 820.0669630090625,
+     "p99": 880.3964987862967
+    },
+    "usd_per_successful_task": 2.356470776801291,
+    "energy_j_p50": 352310.52669195586,
+    "tok_s_user_p50": 357.65732951535387,
+    "tok_s_device": 6.851774430844446
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 2.0,
+    "tool_wait_frac": 0.8676263128874662,
+    "latency_s": {
+     "mean": 465.7272026050374,
+     "p50": 288.18916335098436,
+     "p95": 1395.7733307711985,
+     "p99": 1495.734796476399
+    },
+    "usd_per_successful_task": 2.6070884935785377,
+    "energy_j_p50": 548171.7936361358,
+    "tok_s_user_p50": 369.7850415137578,
+    "tok_s_device": 4.733362827052572
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 4.0,
+    "tool_wait_frac": 0.9299418307539852,
+    "latency_s": {
+     "mean": 867.7841398250393,
+     "p50": 542.3030899308784,
+     "p95": 2566.998586054197,
+     "p99": 2746.311707997166
+    },
+    "usd_per_successful_task": 2.8275248073683366,
+    "energy_j_p50": 938931.6090854213,
+    "tok_s_user_p50": 377.10887201878387,
+    "tok_s_device": 3.0111445279250364
+   }
+  ],
+  "shared_prefix": [
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.45803400530937954,
+    "latency_s": {
+     "mean": 431.6701355202345,
+     "p50": 244.05605931404602,
+     "p95": 1310.3026099080228,
+     "p99": 1323.6934232413653
+    },
+    "usd_per_successful_task": 0.12264114115157913,
+    "energy_j_p50": 22310.790239607486,
+    "tok_s_user_p50": 89.21900954864624,
+    "tok_s_device": 345.1185154500522
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.4434165277955309,
+    "latency_s": {
+     "mean": 449.90997780900864,
+     "p50": 260.3058882982609,
+     "p95": 1359.2534278734981,
+     "p99": 1371.7775295062456
+    },
+    "usd_per_successful_task": 0.12784262361534854,
+    "energy_j_p50": 23556.160896726728,
+    "tok_s_user_p50": 83.29484896472948,
+    "tok_s_device": 324.05564361076927
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.40219883089566383,
+    "latency_s": {
+     "mean": 489.16237431278756,
+     "p50": 287.7216674592472,
+     "p95": 1453.9055071697553,
+     "p99": 1465.8186001062274
+    },
+    "usd_per_successful_task": 0.13727504641771646,
+    "energy_j_p50": 25441.9049791681,
+    "tok_s_user_p50": 70.69918500318481,
+    "tok_s_device": 283.01762261995174
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.35361606713726695,
+    "latency_s": {
+     "mean": 558.3004713850846,
+     "p50": 346.22908999313347,
+     "p95": 1616.389888710754,
+     "p99": 1628.6758554703767
+    },
+    "usd_per_successful_task": 0.1542420727438253,
+    "energy_j_p50": 29458.120869036447,
+    "tok_s_user_p50": 55.16734748043167,
+    "tok_s_device": 237.3621794859487
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.3094393560084879,
+    "latency_s": {
+     "mean": 634.8673789966542,
+     "p50": 411.74435675163465,
+     "p95": 1780.0958697770493,
+     "p99": 1793.7406838635095
+    },
+    "usd_per_successful_task": 0.17205350502823663,
+    "energy_j_p50": 34938.5920644557,
+    "tok_s_user_p50": 43.38039412872606,
+    "tok_s_device": 229.8960148740921
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.41327162167947024,
+    "latency_s": {
+     "mean": 479.07735005610976,
+     "p50": 246.9616080391583,
+     "p95": 1509.6850327394752,
+     "p99": 1525.8140420577627
+    },
+    "usd_per_successful_task": 0.1312501818617817,
+    "energy_j_p50": 21898.697515688764,
+    "tok_s_user_p50": 79.63196586849007,
+    "tok_s_device": 327.9439980386832
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.39644468762327767,
+    "latency_s": {
+     "mean": 496.5381429387404,
+     "p50": 264.810077992402,
+     "p95": 1507.0389630790617,
+     "p99": 1513.1005435858872
+    },
+    "usd_per_successful_task": 0.13996442544461957,
+    "energy_j_p50": 22245.928867107905,
+    "tok_s_user_p50": 75.37330319668146,
+    "tok_s_device": 303.6460208854331
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.36883570365625723,
+    "latency_s": {
+     "mean": 537.7215220005585,
+     "p50": 310.948269113586,
+     "p95": 1598.0978207298072,
+     "p99": 1622.7218709320946
+    },
+    "usd_per_successful_task": 0.15130835145078086,
+    "energy_j_p50": 24561.805410782763,
+    "tok_s_user_p50": 61.87868694108674,
+    "tok_s_device": 289.32202257821257
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.32539607013720606,
+    "latency_s": {
+     "mean": 608.0367558788679,
+     "p50": 355.2856589916996,
+     "p95": 1779.5534307378578,
+     "p99": 1784.8518711096838
+    },
+    "usd_per_successful_task": 0.16815571327657433,
+    "energy_j_p50": 28477.16192921422,
+    "tok_s_user_p50": 49.42277583342513,
+    "tok_s_device": 255.31676869938704
+   },
+   {
+    "model": "llama3-8b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.2817067844292348,
+    "latency_s": {
+     "mean": 699.6541282089461,
+     "p50": 427.6682594907312,
+     "p95": 2060.3019618237295,
+     "p99": 2068.2648784971793
+    },
+    "usd_per_successful_task": 0.1842353759524767,
+    "energy_j_p50": 34972.343960411585,
+    "tok_s_user_p50": 41.104794565778064,
+    "tok_s_device": 234.18610128895662
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.7062869497772417,
+    "latency_s": {
+     "mean": 286.8902208720631,
+     "p50": 174.75697928728044,
+     "p95": 864.1459186358596,
+     "p99": 897.7014541491515
+    },
+    "usd_per_successful_task": 0.11503629696783389,
+    "energy_j_p50": 22928.05921988601,
+    "tok_s_user_p50": 233.96290297625316,
+    "tok_s_device": 408.5728391785047
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.693226993703968,
+    "latency_s": {
+     "mean": 291.7490458916641,
+     "p50": 177.699169161771,
+     "p95": 877.2361447582794,
+     "p99": 907.0915269343462
+    },
+    "usd_per_successful_task": 0.11784629034122959,
+    "energy_j_p50": 23733.525344763868,
+    "tok_s_user_p50": 221.3176632940196,
+    "tok_s_device": 406.74997572193934
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.6718149679554279,
+    "latency_s": {
+     "mean": 301.24687919249897,
+     "p50": 184.41342128100703,
+     "p95": 906.9140362973526,
+     "p99": 932.958585804571
+    },
+    "usd_per_successful_task": 0.1245548129107308,
+    "energy_j_p50": 24877.72316281708,
+    "tok_s_user_p50": 201.1370270009601,
+    "tok_s_device": 401.78254067509005
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.6255218066197838,
+    "latency_s": {
+     "mean": 320.72609956826255,
+     "p50": 198.0349837667793,
+     "p95": 950.8461185756877,
+     "p99": 976.4392649831926
+    },
+    "usd_per_successful_task": 0.13368446254260435,
+    "energy_j_p50": 27140.90625043076,
+    "tok_s_user_p50": 170.6055559547944,
+    "tok_s_device": 375.29539252823054
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.5902525502980138,
+    "latency_s": {
+     "mean": 340.92184440312644,
+     "p50": 210.6669093947081,
+     "p95": 999.8900906132844,
+     "p99": 1020.318435705846
+    },
+    "usd_per_successful_task": 0.14504959874170126,
+    "energy_j_p50": 29329.99588147315,
+    "tok_s_user_p50": 143.7704547674137,
+    "tok_s_device": 354.43652493163415
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.6590358754105246,
+    "latency_s": {
+     "mean": 306.88625246381815,
+     "p50": 179.16769277688059,
+     "p95": 950.6007523153424,
+     "p99": 977.6772325540273
+    },
+    "usd_per_successful_task": 0.12153049076074961,
+    "energy_j_p50": 21450.0916991926,
+    "tok_s_user_p50": 204.57679036364746,
+    "tok_s_device": 401.5244326742025
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.6474587751409728,
+    "latency_s": {
+     "mean": 311.64275022655744,
+     "p50": 182.63954291969793,
+     "p95": 954.1094327977291,
+     "p99": 987.6183714678244
+    },
+    "usd_per_successful_task": 0.12857002037214135,
+    "energy_j_p50": 22507.069772145325,
+    "tok_s_user_p50": 201.49610763430007,
+    "tok_s_device": 405.48264916534384
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.6245512048694911,
+    "latency_s": {
+     "mean": 324.4974290558395,
+     "p50": 190.0299218805469,
+     "p95": 992.1168786559209,
+     "p99": 1027.0882862561164
+    },
+    "usd_per_successful_task": 0.13480720079008493,
+    "energy_j_p50": 24546.742818350267,
+    "tok_s_user_p50": 177.6676523135341,
+    "tok_s_device": 388.6520578274111
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.5809791458200421,
+    "latency_s": {
+     "mean": 346.6616726940622,
+     "p50": 207.75735429803012,
+     "p95": 1045.2180217825264,
+     "p99": 1072.543191067303
+    },
+    "usd_per_successful_task": 0.14326808612383768,
+    "energy_j_p50": 25584.935986680448,
+    "tok_s_user_p50": 146.85804611978068,
+    "tok_s_device": 366.1091975897635
+   },
+   {
+    "model": "llama3-8b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.5293222199769446,
+    "latency_s": {
+     "mean": 376.7180794666091,
+     "p50": 222.86448529893102,
+     "p95": 1146.0842355497086,
+     "p99": 1150.7799746114547
+    },
+    "usd_per_successful_task": 0.1533888805774752,
+    "energy_j_p50": 28225.05035748288,
+    "tok_s_user_p50": 122.45998399595311,
+    "tok_s_device": 342.58118390035384
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.7539245587981152,
+    "latency_s": {
+     "mean": 268.0628023368935,
+     "p50": 160.25972443922166,
+     "p95": 813.1320661242108,
+     "p99": 851.1530932880974
+    },
+    "usd_per_successful_task": 0.3121297955787842,
+    "energy_j_p50": 42330.20886904702,
+    "tok_s_user_p50": 293.03374286273765,
+    "tok_s_device": 53.97989691199271
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.7392158317400623,
+    "latency_s": {
+     "mean": 273.4509073539459,
+     "p50": 162.91339734009298,
+     "p95": 826.2061336052142,
+     "p99": 862.0265411915647
+    },
+    "usd_per_successful_task": 0.3234181974180978,
+    "energy_j_p50": 43188.12840677444,
+    "tok_s_user_p50": 278.11644020164596,
+    "tok_s_device": 52.735068611899045
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.7146902353353036,
+    "latency_s": {
+     "mean": 283.18820969563103,
+     "p50": 169.32054250133746,
+     "p95": 853.3085416811141,
+     "p99": 884.9565302848484
+    },
+    "usd_per_successful_task": 0.3509985576100932,
+    "energy_j_p50": 45017.96670998777,
+    "tok_s_user_p50": 241.23080207375216,
+    "tok_s_device": 51.15215534938467
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.6708058189233542,
+    "latency_s": {
+     "mean": 301.96122357774226,
+     "p50": 183.13570670283505,
+     "p95": 905.5541615583064,
+     "p99": 931.523699719466
+    },
+    "usd_per_successful_task": 0.39317435285517,
+    "energy_j_p50": 48601.846538656755,
+    "tok_s_user_p50": 197.5872356545555,
+    "tok_s_device": 49.92150592575523
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.6154382214412232,
+    "latency_s": {
+     "mean": 327.4550453655708,
+     "p50": 199.0009352549192,
+     "p95": 967.9567528583949,
+     "p99": 988.4920573183297
+    },
+    "usd_per_successful_task": 0.43671088708997585,
+    "energy_j_p50": 52406.41138014922,
+    "tok_s_user_p50": 159.29928901893825,
+    "tok_s_device": 42.58882970924202
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.6977638491476316,
+    "latency_s": {
+     "mean": 289.9852698372696,
+     "p50": 164.0047108570134,
+     "p95": 885.5322476904362,
+     "p99": 927.0879269528679
+    },
+    "usd_per_successful_task": 0.3426066970119012,
+    "energy_j_p50": 42524.57699017127,
+    "tok_s_user_p50": 245.34163221446406,
+    "tok_s_device": 52.053821486622724
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.6851070748939182,
+    "latency_s": {
+     "mean": 294.7833574877871,
+     "p50": 169.05070040018518,
+     "p95": 906.5312001676857,
+     "p99": 941.801685397011
+    },
+    "usd_per_successful_task": 0.36890395954720895,
+    "energy_j_p50": 43606.79369698587,
+    "tok_s_user_p50": 234.09816358341502,
+    "tok_s_device": 50.4497596928951
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.6454473031608559,
+    "latency_s": {
+     "mean": 312.140554036936,
+     "p50": 177.90941958981492,
+     "p95": 958.6890123199182,
+     "p99": 963.8395233294362
+    },
+    "usd_per_successful_task": 0.3916739813416248,
+    "energy_j_p50": 44701.69708476403,
+    "tok_s_user_p50": 195.86692990857316,
+    "tok_s_device": 50.714368591515345
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.5967332232835616,
+    "latency_s": {
+     "mean": 337.5551735402784,
+     "p50": 198.1928757051616,
+     "p95": 1008.1193242485622,
+     "p99": 1054.9274036238812
+    },
+    "usd_per_successful_task": 0.4434229877660308,
+    "energy_j_p50": 50550.20614397549,
+    "tok_s_user_p50": 161.5906745018022,
+    "tok_s_device": 45.36234920916219
+   },
+   {
+    "model": "llama3-8b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.5523053220000843,
+    "latency_s": {
+     "mean": 363.88593512756705,
+     "p50": 213.36060738836028,
+     "p95": 1094.4062562111817,
+     "p99": 1120.4590580309261
+    },
+    "usd_per_successful_task": 0.48349753255465844,
+    "energy_j_p50": 54540.01625489828,
+    "tok_s_user_p50": 127.75361919170459,
+    "tok_s_device": 43.511899733034305
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.3437255148071524,
+    "latency_s": {
+     "mean": 572.9187211196395,
+     "p50": 355.86220070640036,
+     "p95": 1714.879875776735,
+     "p99": 1722.7365260950087
+    },
+    "usd_per_successful_task": 0.6658797033770378,
+    "energy_j_p50": 128654.70697898221,
+    "tok_s_user_p50": 55.67894876711998,
+    "tok_s_device": 69.75545132476947
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.3342968679985268,
+    "latency_s": {
+     "mean": 587.6355272101931,
+     "p50": 369.73102519429676,
+     "p95": 1745.2729624294968,
+     "p99": 1759.0353339906221
+    },
+    "usd_per_successful_task": 0.681869517179227,
+    "energy_j_p50": 133385.6924968307,
+    "tok_s_user_p50": 53.40772181045331,
+    "tok_s_device": 67.07376190550595
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.320886388750634,
+    "latency_s": {
+     "mean": 616.8805594965442,
+     "p50": 394.8020592233449,
+     "p95": 1812.4226930650227,
+     "p99": 1825.1265463167565
+    },
+    "usd_per_successful_task": 0.7062604782984383,
+    "energy_j_p50": 141700.08891695054,
+    "tok_s_user_p50": 49.28107162545547,
+    "tok_s_device": 64.52237111754621
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.2968286157155573,
+    "latency_s": {
+     "mean": 664.9454416777558,
+     "p50": 437.493418520879,
+     "p95": 1921.1686279473124,
+     "p99": 1929.6485008198026
+    },
+    "usd_per_successful_task": 0.7502913240808318,
+    "energy_j_p50": 158551.66999011897,
+    "tok_s_user_p50": 43.57008721175871,
+    "tok_s_device": 58.75518206110926
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.27380109395208174,
+    "latency_s": {
+     "mean": 715.7808910585417,
+     "p50": 478.4634578584486,
+     "p95": 2026.905526865619,
+     "p99": 2036.8181764551944
+    },
+    "usd_per_successful_task": 0.7966933523385611,
+    "energy_j_p50": 169749.6218603028,
+    "tok_s_user_p50": 39.00499305391793,
+    "tok_s_device": 54.473988976596864
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.3311750557308196,
+    "latency_s": {
+     "mean": 596.6982908062024,
+     "p50": 358.5515242767716,
+     "p95": 1836.9034525313195,
+     "p99": 1869.3247899264263
+    },
+    "usd_per_successful_task": 0.6672724688483658,
+    "energy_j_p50": 118137.04834891549,
+    "tok_s_user_p50": 54.36503901805177,
+    "tok_s_device": 68.39042509156194
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.3215818250248842,
+    "latency_s": {
+     "mean": 612.5942785887288,
+     "p50": 362.81118095210337,
+     "p95": 1878.4650292328658,
+     "p99": 1917.1742249531142
+    },
+    "usd_per_successful_task": 0.6771045348551736,
+    "energy_j_p50": 124104.66491437866,
+    "tok_s_user_p50": 51.91662841083005,
+    "tok_s_device": 68.23665939303555
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.3097656117716974,
+    "latency_s": {
+     "mean": 634.8384662028235,
+     "p50": 386.24767096093865,
+     "p95": 1913.8215610247212,
+     "p99": 1937.5775685644662
+    },
+    "usd_per_successful_task": 0.7393677371954397,
+    "energy_j_p50": 131385.6501181569,
+    "tok_s_user_p50": 49.563830699855686,
+    "tok_s_device": 65.39411627089929
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.28792392226197655,
+    "latency_s": {
+     "mean": 685.8505909052719,
+     "p50": 433.221947138776,
+     "p95": 2008.3259397467173,
+     "p99": 2033.4710954543903
+    },
+    "usd_per_successful_task": 0.7395139086655834,
+    "energy_j_p50": 148254.0915140425,
+    "tok_s_user_p50": 43.83331248092653,
+    "tok_s_device": 62.32927883707438
+   },
+   {
+    "model": "llama3-70b",
+    "system": "h100",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.26856951642357296,
+    "latency_s": {
+     "mean": 737.3824572873552,
+     "p50": 466.2473851802283,
+     "p95": 2149.3136562793493,
+     "p99": 2169.1265124264914
+    },
+    "usd_per_successful_task": 0.7913658773228235,
+    "energy_j_p50": 155556.44272425113,
+    "tok_s_user_p50": 39.49918007724167,
+    "tok_s_device": 56.31581887302899
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.3905074344685667,
+    "latency_s": {
+     "mean": 510.20533699955524,
+     "p50": 315.8628596176219,
+     "p95": 1530.1881532288553,
+     "p99": 1530.6048200997134
+    },
+    "usd_per_successful_task": 0.4896743008466806,
+    "energy_j_p50": 87836.05073530375,
+    "tok_s_user_p50": 67.35547360066104,
+    "tok_s_device": 134.13343418346994
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.38108293676413435,
+    "latency_s": {
+     "mean": 520.5842542493692,
+     "p50": 322.64724449485095,
+     "p95": 1552.537199176581,
+     "p99": 1553.195303652707
+    },
+    "usd_per_successful_task": 0.4976112544169877,
+    "energy_j_p50": 91964.66954214271,
+    "tok_s_user_p50": 64.40635600255567,
+    "tok_s_device": 136.61208087427508
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.3648531843586555,
+    "latency_s": {
+     "mean": 544.0984560338898,
+     "p50": 342.4324306343093,
+     "p95": 1610.2663619674986,
+     "p99": 1614.9405343170713
+    },
+    "usd_per_successful_task": 0.5149592832099946,
+    "energy_j_p50": 96024.42822406793,
+    "tok_s_user_p50": 59.84405386416749,
+    "tok_s_device": 137.75753456650656
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.34184974523827577,
+    "latency_s": {
+     "mean": 582.0689229041284,
+     "p50": 376.4655749463476,
+     "p95": 1693.3000851599422,
+     "p99": 1694.6797835185398
+    },
+    "usd_per_successful_task": 0.5436475625115464,
+    "energy_j_p50": 105998.56945408358,
+    "tok_s_user_p50": 52.97037904928967,
+    "tok_s_device": 130.6891015177507
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.3164513199250894,
+    "latency_s": {
+     "mean": 623.8971479765986,
+     "p50": 413.4324641700689,
+     "p95": 1785.5142727991727,
+     "p99": 1787.9261651412978
+    },
+    "usd_per_successful_task": 0.5753387244796827,
+    "energy_j_p50": 114082.29857087313,
+    "tok_s_user_p50": 47.152525866730535,
+    "tok_s_device": 121.40382355125023
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.3781037752305109,
+    "latency_s": {
+     "mean": 526.4602778391702,
+     "p50": 311.2317097095431,
+     "p95": 1615.5280401846585,
+     "p99": 1634.5947099389712
+    },
+    "usd_per_successful_task": 0.5141237490841718,
+    "energy_j_p50": 82323.08947339945,
+    "tok_s_user_p50": 65.91419434408914,
+    "tok_s_device": 134.88479828375824
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.3719860081055982,
+    "latency_s": {
+     "mean": 535.2060262394449,
+     "p50": 325.64251005093604,
+     "p95": 1633.9695759203885,
+     "p99": 1643.5331076585462
+    },
+    "usd_per_successful_task": 0.48411350045398654,
+    "energy_j_p50": 85662.8362585402,
+    "tok_s_user_p50": 63.21003819607134,
+    "tok_s_device": 142.07201015665473
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.357142607446984,
+    "latency_s": {
+     "mean": 555.1368470314103,
+     "p50": 337.0262345264674,
+     "p95": 1696.892734874358,
+     "p99": 1711.3293187927948
+    },
+    "usd_per_successful_task": 0.5001900729698198,
+    "energy_j_p50": 92374.27847604903,
+    "tok_s_user_p50": 59.58801744019899,
+    "tok_s_device": 140.00418987977247
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.3299787295197818,
+    "latency_s": {
+     "mean": 599.3376278982812,
+     "p50": 371.47375888323063,
+     "p95": 1808.7761814310825,
+     "p99": 1824.460944057377
+    },
+    "usd_per_successful_task": 0.5802675517383918,
+    "energy_j_p50": 102025.85538300555,
+    "tok_s_user_p50": 53.455212428975955,
+    "tok_s_device": 131.2787787446917
+   },
+   {
+    "model": "llama3-70b",
+    "system": "b200",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.30852754738500276,
+    "latency_s": {
+     "mean": 637.0348679226216,
+     "p50": 389.946452613846,
+     "p95": 1899.688688880382,
+     "p99": 1903.815793061043
+    },
+    "usd_per_successful_task": 0.6145179237981915,
+    "energy_j_p50": 105976.36465460956,
+    "tok_s_user_p50": 47.81139446437692,
+    "tok_s_device": 126.38859332872705
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 1000,
+    "tool_wait_frac": 0.7953198096485519,
+    "latency_s": {
+     "mean": 254.4617371640344,
+     "p50": 159.71676149974954,
+     "p95": 755.222737601424,
+     "p99": 789.787423841559
+    },
+    "usd_per_successful_task": 2.1129709792200777,
+    "energy_j_p50": 334170.53170606325,
+    "tok_s_user_p50": 371.64583110922246,
+    "tok_s_device": 6.907376207194757
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 6000,
+    "tool_wait_frac": 0.7918017833163274,
+    "latency_s": {
+     "mean": 255.6466838167901,
+     "p50": 160.4659404255854,
+     "p95": 758.1888569530116,
+     "p99": 792.8144453651823
+    },
+    "usd_per_successful_task": 2.1505269593902248,
+    "energy_j_p50": 337203.4433317334,
+    "tok_s_user_p50": 363.9558769764539,
+    "tok_s_device": 6.877072117142138
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 16000,
+    "tool_wait_frac": 0.7836633884070447,
+    "latency_s": {
+     "mean": 258.3574527453099,
+     "p50": 162.30369037878648,
+     "p95": 766.3403612637908,
+     "p99": 799.2542694117703
+    },
+    "usd_per_successful_task": 2.2001724269659135,
+    "energy_j_p50": 340964.2203796476,
+    "tok_s_user_p50": 347.6488402655727,
+    "tok_s_device": 6.845517977390925
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 32000,
+    "tool_wait_frac": 0.7714640956858707,
+    "latency_s": {
+     "mean": 262.5727912184551,
+     "p50": 165.299807519175,
+     "p95": 777.1506488286591,
+     "p99": 809.8693872502045
+    },
+    "usd_per_successful_task": 2.3267136743066574,
+    "energy_j_p50": 350463.6182688696,
+    "tok_s_user_p50": 323.55465615660444,
+    "tok_s_device": 6.808388963737641
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix",
+    "x": 48000,
+    "tool_wait_frac": 0.7563748969042149,
+    "latency_s": {
+     "mean": 267.70992012491627,
+     "p50": 169.23110427382795,
+     "p95": 791.8507019404541,
+     "p99": 821.2211585192732
+    },
+    "usd_per_successful_task": 2.4122751341954727,
+    "energy_j_p50": 358669.42844890384,
+    "tok_s_user_p50": 302.3947212342718,
+    "tok_s_device": 6.537717169350023
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 1000,
+    "tool_wait_frac": 0.7690268566466506,
+    "latency_s": {
+     "mean": 263.14983187561893,
+     "p50": 160.42507045200205,
+     "p95": 805.1748325684191,
+     "p99": 860.5817639825125
+    },
+    "usd_per_successful_task": 2.240263994931645,
+    "energy_j_p50": 346478.44857277366,
+    "tok_s_user_p50": 367.64897794774083,
+    "tok_s_device": 6.884715412413031
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 6000,
+    "tool_wait_frac": 0.7594336393833274,
+    "latency_s": {
+     "mean": 266.54416750069913,
+     "p50": 161.35218238705943,
+     "p95": 820.0669630090625,
+     "p99": 880.3964987862967
+    },
+    "usd_per_successful_task": 2.356470776801291,
+    "energy_j_p50": 352310.52669195586,
+    "tok_s_user_p50": 357.65732951535387,
+    "tok_s_device": 6.851774430844446
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 16000,
+    "tool_wait_frac": 0.7425404876471,
+    "latency_s": {
+     "mean": 272.66620523311394,
+     "p50": 164.4090200660338,
+     "p95": 843.4447381587358,
+     "p99": 908.3483456833377
+    },
+    "usd_per_successful_task": 2.543065260652769,
+    "energy_j_p50": 360026.3298303541,
+    "tok_s_user_p50": 338.80811773859244,
+    "tok_s_device": 6.8114831846948825
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 32000,
+    "tool_wait_frac": 0.7070438931802605,
+    "latency_s": {
+     "mean": 286.21191370385793,
+     "p50": 169.22563972595833,
+     "p95": 890.6265228607883,
+     "p99": 948.5659383490587
+    },
+    "usd_per_successful_task": 2.7511774997144007,
+    "energy_j_p50": 368772.5026962175,
+    "tok_s_user_p50": 299.2414901100393,
+    "tok_s_device": 6.601524407529036
+   },
+   {
+    "model": "llama3-70b",
+    "system": "sram-asic",
+    "lever": "prefix+adaptive",
+    "x": 48000,
+    "tool_wait_frac": 0.6601273432411588,
+    "latency_s": {
+     "mean": 306.25221261437616,
+     "p50": 175.11435797050746,
+     "p95": 953.1658705580671,
+     "p99": 1015.2126865528652
+    },
+    "usd_per_successful_task": 3.0580305484827695,
+    "energy_j_p50": 381407.0859835668,
+    "tok_s_user_p50": 262.9991393255155,
+    "tok_s_device": 6.423137339273926
+   }
+  ]
+ }
+}

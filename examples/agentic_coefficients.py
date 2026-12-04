@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -29,6 +30,8 @@ SCHEMA = {
     "systems[model|system]": "one instance of the sweep: devices (per instance), the roofline rates of the instance as one "
                              "bigger device, the SRAM level (zero on the GPUs), power coefficients, KV capacity",
     "closed_forms": {
+        "weight_bytes_read(t)": "weight_bytes_streamed + t x embedding_row_bytes (the layers and the LM head are read in full, "
+                                "the input embedding is a row lookup per token); weight_bytes_total is what the weights occupy",
         "step": "time = max(flops / flops_rate, mem_time) + step_overhead_s; mem_time = bytes / byte_rate for a one-level "
                 "device, max(bytes_sram / sram_rate, bytes_dram / byte_rate) with the split below for sram-asic",
         "prefill_chunk(p0, c)": "flops = 2 matmul_params c + 2 n_layers d_model c (2 p0 + c + 1) [prefill_lm_head='all']; "
@@ -66,7 +69,7 @@ def system_block(model: str, system: str) -> dict:
            "step_overhead_s": cm.step_overhead, "idle_w": cm.idle_w, "pj_per_flop": d.pj_per_flop,
            "pj_per_byte": d.pj_per_byte, "sram_bytes": d.sram_bytes * n, "sram_rate": cm.sram_rate if cm.tiered else 0.0,
            "sram_pj_per_byte": d.sram_pj_per_byte, "mem_capacity_bytes": d.mem_capacity * n,
-           "kv_capacity_tokens": {fmt: CostModel(type(m)(**{**m.__dict__, "kv_bytes": QUANT_FORMATS[fmt]}), d, n).kv_capacity_tokens
+           "kv_capacity_tokens": {fmt: CostModel(replace(m, kv_bytes=QUANT_FORMATS[fmt]), d, n).kv_capacity_tokens
                                   for fmt in ("bf16", "fp8", "int4")},
            "host_link": {"name": host.name, "bandwidth_Bps": host.bandwidth, "latency_s": host.latency,
                          "block_tokens": 16, "pj_per_bit": host.pj_per_bit}}
@@ -89,8 +92,8 @@ def system_block(model: str, system: str) -> dict:
     out["vectors"] = vec
     out["model"] = {"name": m.name, "matmul_params": m.matmul_params, "layer_params": m.layer_params,
                     "n_layers": m.n_layers, "d_model": m.d_model, "vocab": m.vocab,
-                    "weight_bytes_total": m.weight_bytes_total, "weight_bytes_read_1_token": m.weight_bytes_read(1),
-                    "weight_bytes_read_many_tokens": m.weight_bytes_read(1 << 20),
+                    "weight_bytes_total": m.weight_bytes_total, "weight_bytes_streamed": m.weight_bytes_streamed,
+                    "embedding_row_bytes": m.embedding_row_bytes,
                     "kv_bytes_per_token": {fmt: m.kv_bytes_per_token / m.kv_bytes * QUANT_FORMATS[fmt]
                                            for fmt in ("bf16", "fp8", "int4")}}
     return out

@@ -858,3 +858,487 @@ Brief 34 (2026-10-14) added `gb200`: one Blackwell GPU of a GB200 superchip in a
 
 * GB200 against B200: 1.111x the dense compute and 1.033x the HBM at the same bandwidth. A 2,048-token prefill on 4 GPUs takes 53.3 ms against 59.1 ms; a bandwidth-bound decode step is the same (6.4 ms). The 4-GPU instance holds 1,612,839 KV tokens against 1,546,921.
 * **Not modelled: the scale-up domain.** NVL72 puts 72 GPUs on one NVLink fabric, against 8 in an HGX or DGX B200. The simulator does not model a domain's size on any device: `Parallel` does not limit tensor-, pipeline- or expert-parallel width by it, and the KV hand-off link is chosen separately (`--link`). So on this workload GB200 differs from B200 only in its compute, memory and board limit. A rack-level configuration that uses the 72-GPU domain (for example an NVLink hand-off between pools) must pick that link itself, as the AI Racks Explained site's chapter 8 does.
+
+
+## 29. Agent sessions, the tool-wait KV policy and an SRAM-heavy ASIC (`examples/agentic.py` -> `examples/agentic.json`)
+
+Brief INV-02 (2026-12-04). Simulator commit `d8da1fa`, 2026-12-04, seed 1. Two colocated instances (or one prefill and one decode instance for the disaggregated rows) of one model on one system; devices per instance llama3-8b on h100: 1, llama3-8b on b200: 1, llama3-8b on sram-asic: 8, llama3-70b on h100: 4, llama3-70b on b200: 2, llama3-70b on sram-asic: 64. Offered load for the lever tables: 0.1 sessions per second, 16 sessions of the `agent` preset and 24 of `agent-measured` per run. Every number is one simulated run (one seed), so differences of a few percent are noise. Illustrative: the SRAM-heavy ASIC and every price (per device-hour: h100 $3.00, b200 $5.00, sram-asic $2.00); an assumption: the parse-failure probability (0.05, retries up to 3) and the speculative acceptance rate (0.7).
+
+**Three findings** (each with its method and caveat):
+
+1. **Keeping a session's KV between calls is worth more than every other lever; what is done with it during a tool wait matters little once a prefix cache exists.** On an H100 serving Llama-3-8B (preset `agent`, 0.1 sessions per second), prefix caching alone changes the median task latency by -48% and the cost per successful task by -66%; the best lever that is not a form of KV reuse, speculative decoding, gives -19% and -9%. All levers stacked: -63% and -81%. With a prefix cache, keeping, swapping and the adaptive policy differ by 7 points of latency (-49%, -42%, -47%); without one, pinning the KV across waits alone reaches -48%, the same as the cache: park-and-resume is a session-private prefix cache. Disaggregation without a prefix cache in the prefill pool is +14% (worse) on the same devices. *Method: Disaggregated_Inference_Sim, two instances of one H100, 16 sessions per run, one seed, so differences of a few points are noise. Caveat: the `agent` trace is INV-01's assumed workload (tool-call-heavy, 50 steps, assumed lengths and waits); the cache is an LRU in device memory with no cost model beyond its memory.*
+
+2. **Which KV policy wins depends on how long the contexts are: on the measured trace keeping collapses and swapping wins.** On the assumed trace, pinning the KV across waits (-48%) beats swapping it to host memory (-43%) for Llama-3-8B on an H100. On the measured trace (contexts of tens of thousands of tokens from the first call), pinning gives only -20% while swapping gives -51%, the adaptive policy -48% and the prefix cache -45%. On Llama-3-70B and four H100s, 171 of 289 kept contexts were dropped to make room, so most resumes recomputed: keep -22%, swap -62%, adaptive -65%. *Method: the same simulator and levers, only the trace changes. Caveat: the measured trace is one author's sessions on one provider; the adaptive policy is a simplification of InferCept's cost model (it keeps while device memory looks free and moves a kept context to host memory when room runs out), and host memory is assumed unlimited.*
+
+3. **The SRAM-heavy chip is several times faster per user and still costs more per task, because the agent spends most of its time waiting.** For Llama-3-8B with every lever on, the illustrative SRAM ASIC decodes at 899 tokens/s/user against 219 on the H100 (4.1x) and cuts the model time on a task's critical path from 64 s to 16 s, but the task's median latency only goes from 185 s to 142 s because 127 s of it is tool waiting, and the cost per successful task is 2.2x (0.160 against 0.071 dollars) and the energy 2.1x (35 against 17 kJ), 89% of it static power of 16 chips that mostly wait. Per device it delivers 53 tokens/s against 404. Where waits are short (the measured trace) its latency edge is larger (40 s against 93 s) and the cost is still 2.3x. *Caveat: the chip is a stated-rule illustration, not a product: its 60 W static power is the least certain number (CACTI's leakage spans 0.25 mW to 296 mW per MiB), the device count (8 chips against 1 GPU per instance) and the $2 per device-hour price are assumptions, and 'cost' charges only the device-seconds a task uses. A real deployment would share idle chips between more sessions, which this load does not.*
+
+Workloads:
+
+* `agent`: INV-01's `realistic` generator: about 50 tool-calling steps per session (Manus, 'Context Engineering for AI Agents', manus.im/blog, 2025), a 6,000-token system prompt and tool definitions shared by every session, tool results of a few hundred to thousands of tokens appended each step, lognormal tool waits (median 1.5 s), 5% of steps spawning three sub-agents that share the parent's prefix; everything but the step count is an assumption (model/agent_traces.py). SLOs are assumptions: 2 s to the first token of each call (its context is mostly cached) and 30 ms a token (33 tokens/s), chosen so a call does not dominate a 1.5 s tool wait; DistServe's chatbot SLOs (arXiv:2401.09670, Table 1) are the nearest published figures, for people.
+* `agent-measured`: The same generator driven by the `interactive` class of results/investigation/inv03_trace_stats.json (INV-03): lognormal fits to one author's own agent sessions on one provider, so the lengths, the tool waits and the cached share (98.5% of later-step input read from cache) are one person's workload, not a population. Same SLOs as `agent` (assumptions).
+
+### The SRAM-heavy ASIC preset (`sram-asic`)
+
+A generic chip, not a product; every figure is a stated rule applied to a published or CACTI number and pinned in `tests/test_agentic.py`. The CACTI configurations and outputs are in `examples/cacti_sram_asic/`. Weights fill the SRAM first; the SRAM left over holds as much of a step's KV traffic as fits; the rest is read from HBM. Instances use 8 chips for Llama-3-8B and 64 for Llama-3-70B (about half the BF16 weights in SRAM). INV-01's engine model has a per-token cycle structure that transfers in kind only: the LM head's cost grows with the vocabulary (`lm-head-last` below prices it at 128,256 tokens), and the tiny engine does not calibrate a 70B chip.
+
+| Parameter | Value | Rule and source (all illustrative) |
+|---|---|---|
+| SRAM per chip | 1 GiB | 400 mm2 (half of an 800 mm2 die) over a 6T cell of 0.027 um2 at 50% array efficiency: 7.4e9 bits |
+| SRAM bandwidth per chip | 40 TB/s | CACTI 7.0, 22 nm, 1 MiB RAM macro, 512-bit port: 64 B per 1.62 ns cycle x 1,024 macros = 40.5 TB/s (no credit for 7 nm) |
+| SRAM energy | 0.273 pJ/bit (2.18 pJ/byte) | INV-05's 7 nm large-macro read (range 0.146 to 0.495 pJ/bit); CACTI 22 nm: 0.218 pJ/bit |
+| HBM per chip | 23.5 GB at 0.8 TB/s, 45 pJ/byte | one sixth of an H200 (141 GB, 4.8 TB/s: one stack); energy as the repo's B200 preset |
+| Dense BF16 compute | 1,000 TFLOP/s (FP8, INT8 at 2x) | 300 W dynamic budget / 0.28 pJ per FLOP (INV-05's 7 nm whole-chip anchor, 0.559 pJ per FP8 MAC) = 1.07 PFLOP/s, rounded down |
+| Board limit, static power | 400 W, 60 W | static = 15% of the limit, as the repo's H100 (14.3%) and B200 (14%); CACTI 22 nm leakage spans 0.25 mW to 296 mW per MiB, so this is the least certain figure |
+
+### Lever table (change from the baseline, same offered load)
+
+Baseline: paged KV, KV freed at every tool wait, no prefix cache. Each row changes one thing, then the stacks. `trace` is the preset's own mix of structured and unstructured steps; see the structured-output table for that lever.
+
+**Task latency p50, preset `agent`:**
+
+| Lever | llama3-8b H100-SXM | llama3-8b B200 | llama3-8b SRAM-ASIC (illustrative) | llama3-70b H100-SXM | llama3-70b B200 | llama3-70b SRAM-ASIC (illustrative) |
+|---|---|---|---|---|---|---|
+| Prefix caching | -48% | -27% | -7% | -61% | -61% | -7% |
+| Keep KV pinned over tool waits | -48% | -26% | -6% | -60% | -61% | -7% |
+| Swap KV to host over tool waits | -43% | -21% | -0% | -52% | -52% | +7% |
+| Adaptive per wait (InferCept-style) | -46% | -25% | -5% | -59% | -60% | -7% |
+| Chunked prefill, 2,048-token budget | -6% | -3% | -0% | -6% | -10% | -1% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | -19% | -15% | -14% | -17% | -18% | -13% |
+| FP8 KV cache | -8% | -4% | -3% | -5% | -5% | -2% |
+| INT4 KV cache | -9% | -7% | -6% | +3% | -11% | -2% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | -3% | -2% | +0% | +0% | +2% | -0% |
+| Disaggregated 1P1D (same devices) | +14% | +3% | +4% | +33% | +29% | +4% |
+| Prefix cache + keep | -49% | -27% | -6% | -62% | -62% | -7% |
+| Prefix cache + swap | -42% | -22% | -1% | -53% | -54% | +7% |
+| Prefix cache + adaptive | -47% | -25% | -4% | -62% | -61% | -7% |
+| + chunked prefill | -45% | -25% | -3% | -62% | -62% | -7% |
+| + FP8 KV | -52% | -29% | -8% | -65% | -64% | -7% |
+| + speculative (all levers) | -63% | -38% | -19% | -76% | -75% | -17% |
+| All levers, INT4 KV | -64% | -39% | -20% | -77% | -76% | -18% |
+| Disaggregated + prefix cache | -40% | -23% | +1% | -59% | -59% | +1% |
+| Disaggregated + prefix cache + FP8 KV | -51% | -28% | -7% | -64% | -63% | -5% |
+
+**Cost per successful task, preset `agent`:**
+
+| Lever | llama3-8b H100-SXM | llama3-8b B200 | llama3-8b SRAM-ASIC (illustrative) | llama3-70b H100-SXM | llama3-70b B200 | llama3-70b SRAM-ASIC (illustrative) |
+|---|---|---|---|---|---|---|
+| Prefix caching | -66% | -59% | -32% | -73% | -73% | -32% |
+| Keep KV pinned over tool waits | -62% | -58% | -33% | -68% | -70% | -35% |
+| Swap KV to host over tool waits | -60% | -49% | -13% | -64% | -63% | +21% |
+| Adaptive per wait (InferCept-style) | -61% | -57% | -28% | -70% | -70% | -35% |
+| Chunked prefill, 2,048-token budget | -5% | -4% | -4% | -4% | -4% | -2% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | -9% | -11% | -32% | -10% | -10% | -32% |
+| FP8 KV cache | -7% | -6% | -14% | -2% | -3% | -5% |
+| INT4 KV cache | -10% | -9% | -21% | -4% | -4% | -8% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | -3% | -2% | -1% | -0% | -1% | -1% |
+| Disaggregated 1P1D (same devices) | +13% | +9% | -7% | +21% | +20% | -4% |
+| Prefix cache + keep | -67% | -63% | -34% | -75% | -75% | -37% |
+| Prefix cache + swap | -63% | -52% | -15% | -68% | -67% | +20% |
+| Prefix cache + adaptive | -63% | -56% | -22% | -73% | -73% | -25% |
+| + chunked prefill | -64% | -56% | -22% | -73% | -74% | -27% |
+| + FP8 KV | -71% | -63% | -42% | -76% | -74% | -30% |
+| + speculative (all levers) | -81% | -77% | -66% | -85% | -84% | -54% |
+| All levers, INT4 KV | -83% | -79% | -73% | -85% | -85% | -63% |
+| Disaggregated + prefix cache | -74% | -70% | -46% | -81% | -81% | -45% |
+| Disaggregated + prefix cache + FP8 KV | -80% | -74% | -58% | -83% | -83% | -53% |
+
+**Task latency p50, preset `agent-measured`:**
+
+| Lever | llama3-8b H100-SXM | llama3-8b B200 | llama3-8b SRAM-ASIC (illustrative) | llama3-70b H100-SXM | llama3-70b B200 | llama3-70b SRAM-ASIC (illustrative) |
+|---|---|---|---|---|---|---|
+| Prefix caching | -45% | -62% | -24% | -56% | -63% | -26% |
+| Keep KV pinned over tool waits | -20% | -65% | -22% | -22% | -36% | -23% |
+| Swap KV to host over tool waits | -51% | -54% | -4% | -62% | -63% | +18% |
+| Adaptive per wait (InferCept-style) | -48% | -60% | -20% | -65% | -66% | -26% |
+| Chunked prefill, 2,048-token budget | -11% | -8% | -9% | -14% | -8% | -5% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | -23% | -37% | -50% | -22% | -15% | -39% |
+| FP8 KV cache | -19% | -23% | -32% | -19% | -9% | -16% |
+| INT4 KV cache | -26% | -31% | -46% | -21% | -10% | -20% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | +3% | -4% | -2% | -2% | +2% | +0% |
+| Disaggregated 1P1D (same devices) | +15% | +10% | +62% | +30% | +45% | +8% |
+| Prefix cache + keep | -57% | -63% | -30% | -66% | -72% | -23% |
+| Prefix cache + swap | -58% | -55% | -8% | -69% | -65% | +19% |
+| Prefix cache + adaptive | -58% | -61% | -18% | -72% | -74% | -20% |
+| + chunked prefill | -58% | -61% | -19% | -72% | -72% | -26% |
+| + FP8 KV | -75% | -72% | -49% | -80% | -78% | -32% |
+| + speculative (all levers) | -88% | -83% | -70% | -90% | -88% | -52% |
+| All levers, INT4 KV | -90% | -84% | -74% | -91% | -90% | -55% |
+| Disaggregated + prefix cache | -12% | -35% | +59% | -11% | -10% | +3% |
+| Disaggregated + prefix cache + FP8 KV | -63% | -66% | -28% | -74% | -74% | -25% |
+
+**Cost per successful task, preset `agent-measured`:**
+
+| Lever | llama3-8b H100-SXM | llama3-8b B200 | llama3-8b SRAM-ASIC (illustrative) | llama3-70b H100-SXM | llama3-70b B200 | llama3-70b SRAM-ASIC (illustrative) |
+|---|---|---|---|---|---|---|
+| Prefix caching | -41% | -43% | -18% | -49% | -55% | -16% |
+| Keep KV pinned over tool waits | -21% | -45% | -19% | -26% | -41% | -23% |
+| Swap KV to host over tool waits | -47% | -40% | -10% | -53% | -54% | +4% |
+| Adaptive per wait (InferCept-style) | -47% | -44% | -18% | -57% | -57% | -21% |
+| Chunked prefill, 2,048-token budget | -5% | -5% | -6% | -5% | -5% | -2% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | -21% | -20% | -40% | -18% | -17% | -36% |
+| FP8 KV cache | -17% | -14% | -23% | -10% | -8% | -9% |
+| INT4 KV cache | -24% | -20% | -34% | -13% | -11% | -14% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | -1% | -2% | -0% | -0% | -1% | +0% |
+| Disaggregated 1P1D (same devices) | +8% | +9% | -9% | +25% | +28% | -15% |
+| Prefix cache + keep | -50% | -46% | -20% | -57% | -62% | -23% |
+| Prefix cache + swap | -49% | -39% | -10% | -57% | -59% | +4% |
+| Prefix cache + adaptive | -49% | -43% | -14% | -60% | -60% | -17% |
+| + chunked prefill | -50% | -43% | -15% | -61% | -62% | -17% |
+| + FP8 KV | -65% | -55% | -38% | -68% | -70% | -24% |
+| + speculative (all levers) | -78% | -69% | -67% | -81% | -80% | -53% |
+| All levers, INT4 KV | -80% | -74% | -73% | -82% | -81% | -64% |
+| Disaggregated + prefix cache | -24% | -53% | -30% | -20% | -28% | -41% |
+| Disaggregated + prefix cache + FP8 KV | -69% | -65% | -54% | -72% | -72% | -49% |
+
+**Structured output** (every step a masked tool call, so no parse failures; assumed failure probability 0.05, up to 3 retries), on the all-levers stack, preset `agent`:
+
+| Model | System | Structured output off: cost per successful task | on (every step masked) | Change | Success rate off -> on | Latency p50 off -> on |
+|---|---|---|---|---|---|---|
+| llama3-8b | H100-SXM | $0.071 | $0.070 | -2% | 100% -> 100% | 185 -> 183 s |
+| llama3-8b | B200 | $0.067 | $0.066 | -2% | 100% -> 100% | 152 -> 151 s |
+| llama3-8b | SRAM-ASIC (illustrative) | $0.160 | $0.157 | -2% | 100% -> 100% | 142 -> 142 s |
+| llama3-70b | H100-SXM | $0.383 | $0.374 | -2% | 100% -> 100% | 226 -> 223 s |
+| llama3-70b | B200 | $0.284 | $0.278 | -2% | 100% -> 100% | 209 -> 207 s |
+| llama3-70b | SRAM-ASIC (illustrative) | $1.444 | $1.415 | -2% | 100% -> 100% | 144 -> 143 s |
+
+**The same lever under the assumed and the measured trace preset** (how much a conclusion depends on the numbers; the measured preset is one author's sessions on one provider):
+
+| Lever (model, system) | Change in task latency p50: assumed trace | measured trace | Change in cost per successful task: assumed | measured |
+|---|---|---|---|---|
+| Prefix caching (llama3-8b, h100) | -48% | -45% | -66% | -41% |
+| Prefix caching (llama3-8b, sram-asic) | -7% | -24% | -32% | -18% |
+| Prefix caching (llama3-70b, h100) | -61% | -56% | -73% | -49% |
+| Keep KV pinned over tool waits (llama3-8b, h100) | -48% | -20% | -62% | -21% |
+| Keep KV pinned over tool waits (llama3-8b, sram-asic) | -6% | -22% | -33% | -19% |
+| Keep KV pinned over tool waits (llama3-70b, h100) | -60% | -22% | -68% | -26% |
+| Swap KV to host over tool waits (llama3-8b, h100) | -43% | -51% | -60% | -47% |
+| Swap KV to host over tool waits (llama3-8b, sram-asic) | -0% | -4% | -13% | -10% |
+| Swap KV to host over tool waits (llama3-70b, h100) | -52% | -62% | -64% | -53% |
+| Adaptive per wait (InferCept-style) (llama3-8b, h100) | -46% | -48% | -61% | -47% |
+| Adaptive per wait (InferCept-style) (llama3-8b, sram-asic) | -5% | -20% | -28% | -18% |
+| Adaptive per wait (InferCept-style) (llama3-70b, h100) | -59% | -65% | -70% | -57% |
+| Prefix cache + adaptive (llama3-8b, h100) | -47% | -58% | -63% | -49% |
+| Prefix cache + adaptive (llama3-8b, sram-asic) | -4% | -18% | -22% | -14% |
+| Prefix cache + adaptive (llama3-70b, h100) | -62% | -72% | -73% | -60% |
+| Chunked prefill, 2,048-token budget (llama3-8b, h100) | -6% | -11% | -5% | -5% |
+| Chunked prefill, 2,048-token budget (llama3-8b, sram-asic) | -0% | -9% | -4% | -6% |
+| Chunked prefill, 2,048-token budget (llama3-70b, h100) | -6% | -14% | -4% | -5% |
+| Speculative, MTP head, gamma 3, alpha 0.7 (llama3-8b, h100) | -19% | -23% | -9% | -21% |
+| Speculative, MTP head, gamma 3, alpha 0.7 (llama3-8b, sram-asic) | -14% | -50% | -32% | -40% |
+| Speculative, MTP head, gamma 3, alpha 0.7 (llama3-70b, h100) | -17% | -22% | -10% | -18% |
+| FP8 KV cache (llama3-8b, h100) | -8% | -19% | -7% | -17% |
+| FP8 KV cache (llama3-8b, sram-asic) | -3% | -32% | -14% | -23% |
+| FP8 KV cache (llama3-70b, h100) | -5% | -19% | -2% | -10% |
+| Disaggregated 1P1D (same devices) (llama3-8b, h100) | +14% | +15% | +13% | +8% |
+| Disaggregated 1P1D (same devices) (llama3-8b, sram-asic) | +4% | +62% | -7% | -9% |
+| Disaggregated 1P1D (same devices) (llama3-70b, h100) | +33% | +30% | +21% | +25% |
+| + speculative (all levers) (llama3-8b, h100) | -63% | -88% | -81% | -78% |
+| + speculative (all levers) (llama3-8b, sram-asic) | -19% | -70% | -66% | -67% |
+| + speculative (all levers) (llama3-70b, h100) | -76% | -90% | -85% | -81% |
+
+### Full per-system tables
+
+#### llama3-8b on H100-SXM (1 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 503 / 3984 / 4145 | 382 / 26.2 / 115 | 92, 19,174 | 71.7 | 0.379 | 31 | 205 | 17% |
+| Prefix caching | 260 (-48%) / 1359 / 1372 | 153 / 1.1 / 127 | 92, 19,174 | 23.6 (-67%) | 0.128 (-66%) | 83 | 324 | 100% |
+| Keep KV pinned over tool waits | 263 (-48%) / 1517 / 1557 | 155 / 3.2 / 126 | 92, 19,174 | 23.8 (-67%) | 0.143 (-62%) | 81 | 311 | 86% |
+| Swap KV to host over tool waits | 285 (-43%) / 1768 / 1769 | 176 / 4.0 / 126 | 92, 19,174 | 24.9 (-65%) | 0.151 (-60%) | 66 | 291 | 88% |
+| Adaptive per wait (InferCept-style) | 272 (-46%) / 1598 / 1617 | 162 / 4.2 / 126 | 92, 19,174 | 24.4 (-66%) | 0.149 (-61%) | 73 | 286 | 89% |
+| Chunked prefill, 2,048-token budget | 474 (-6%) / 3826 / 3992 | 345 / 30.7 / 122 | 92, 19,174 | 72.4 (+1%) | 0.359 (-5%) | 33 | 215 | 18% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 409 (-19%) / 3640 / 3842 | 282 / 31.8 / 119 | 92, 19,174 | 69.3 (-3%) | 0.344 (-9%) | 42 | 188 | 16% |
+| FP8 KV cache | 462 (-8%) / 3720 / 3939 | 333 / 28.4 / 120 | 92, 19,174 | 69.1 (-4%) | 0.354 (-7%) | 36 | 211 | 18% |
+| INT4 KV cache | 457 (-9%) / 3702 / 3851 | 333 / 22.8 / 122 | 92, 19,174 | 68.5 (-4%) | 0.342 (-10%) | 39 | 222 | 19% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 490 (-3%) / 3967 / 4081 | 364 / 22.2 / 122 | 92, 19,174 | 69.4 (-3%) | 0.370 (-3%) | 32 | 215 | 17% |
+| Disaggregated 1P1D (same devices) | 571 (+14%) / 5099 / 5333 | 178 / 273.1 / 126 | 92, 19,174 | 77.8 (+9%) | 0.427 (+13%) | 100 | 222 | 3% |
+| Prefix cache + keep | 256 (-49%) / 1351 / 1359 | 148 / 0.7 / 127 | 92, 19,174 | 22.2 (-69%) | 0.124 (-67%) | 85 | 327 | 99% |
+| Prefix cache + swap | 290 (-42%) / 1569 / 1575 | 182 / 0.8 / 124 | 92, 19,174 | 22.4 (-69%) | 0.139 (-63%) | 70 | 295 | 96% |
+| Prefix cache + adaptive | 265 (-47%) / 1507 / 1513 | 155 / 0.8 / 127 | 92, 19,174 | 22.2 (-69%) | 0.140 (-63%) | 75 | 304 | 98% |
+| + chunked prefill | 276 (-45%) / 1566 / 1568 | 170 / 0.8 / 126 | 92, 19,174 | 22.6 (-68%) | 0.136 (-64%) | 70 | 300 | 96% |
+| + FP8 KV | 239 (-52%) / 1213 / 1252 | 123 / 0.8 / 127 | 92, 19,174 | 20.7 (-71%) | 0.109 (-71%) | 105 | 341 | 99% |
+| + speculative (all levers) | 185 (-63%) / 936 / 963 | 64 / 0.9 / 127 | 92, 19,174 | 16.6 (-77%) | 0.071 (-81%) | 219 | 404 | 98% |
+| All levers, INT4 KV | 179 (-64%) / 866 / 900 | 56 / 1.5 / 127 | 92, 19,174 | 16.3 (-77%) | 0.065 (-83%) | 263 | 405 | 99% |
+| Disaggregated + prefix cache | 301 (-40%) / 1714 / 1733 | 195 / 0.3 / 126 | 92, 19,174 | 20.8 (-71%) | 0.099 (-74%) | 56 | 269 | 81% |
+| Disaggregated + prefix cache + FP8 KV | 247 (-51%) / 1298 / 1304 | 138 / 0.6 / 127 | 92, 19,174 | 18.6 (-74%) | 0.076 (-80%) | 89 | 337 | 100% |
+
+#### llama3-8b on B200 (1 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 245 / 1919 / 1988 | 129 / 7.7 / 127 | 92, 19,174 | 50.1 | 0.290 | 103 | 310 | 54% |
+| Prefix caching | 178 (-27%) / 877 / 907 | 57 / 0.2 / 127 | 92, 19,174 | 23.7 (-53%) | 0.118 (-59%) | 221 | 407 | 100% |
+| Keep KV pinned over tool waits | 181 (-26%) / 937 / 969 | 58 / 1.8 / 127 | 92, 19,174 | 23.8 (-53%) | 0.122 (-58%) | 215 | 403 | 96% |
+| Swap KV to host over tool waits | 192 (-21%) / 1070 / 1085 | 69 / 0.9 / 127 | 92, 19,174 | 23.3 (-54%) | 0.149 (-49%) | 176 | 375 | 96% |
+| Adaptive per wait (InferCept-style) | 183 (-25%) / 949 / 972 | 61 / 1.1 / 127 | 92, 19,174 | 23.4 (-53%) | 0.126 (-57%) | 204 | 401 | 97% |
+| Chunked prefill, 2,048-token budget | 238 (-3%) / 1859 / 1941 | 119 / 6.2 / 127 | 92, 19,174 | 50.6 (+1%) | 0.280 (-4%) | 106 | 317 | 54% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 208 (-15%) / 1751 / 1844 | 78 / 7.4 / 127 | 92, 19,174 | 47.3 (-6%) | 0.260 (-11%) | 150 | 358 | 49% |
+| FP8 KV cache | 236 (-4%) / 1817 / 1891 | 108 / 7.0 / 127 | 92, 19,174 | 48.6 (-3%) | 0.273 (-6%) | 115 | 338 | 53% |
+| INT4 KV cache | 227 (-7%) / 1746 / 1862 | 99 / 5.3 / 127 | 92, 19,174 | 48.1 (-4%) | 0.265 (-9%) | 127 | 338 | 55% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 240 (-2%) / 1861 / 1944 | 121 / 7.3 / 127 | 92, 19,174 | 48.6 (-3%) | 0.284 (-2%) | 110 | 312 | 56% |
+| Disaggregated 1P1D (same devices) | 251 (+3%) / 2304 / 2412 | 79 / 45.7 / 127 | 92, 19,174 | 50.0 (-0%) | 0.317 (+9%) | 201 | 302 | 23% |
+| Prefix cache + keep | 177 (-27%) / 904 / 930 | 57 / 0.1 / 127 | 92, 19,174 | 22.4 (-55%) | 0.108 (-63%) | 215 | 401 | 100% |
+| Prefix cache + swap | 190 (-22%) / 1012 / 1052 | 71 / 0.5 / 127 | 92, 19,174 | 22.2 (-56%) | 0.140 (-52%) | 177 | 384 | 100% |
+| Prefix cache + adaptive | 183 (-25%) / 954 / 988 | 62 / 0.3 / 127 | 92, 19,174 | 22.5 (-55%) | 0.129 (-56%) | 201 | 405 | 100% |
+| + chunked prefill | 183 (-25%) / 955 / 990 | 63 / 0.8 / 127 | 92, 19,174 | 22.5 (-55%) | 0.127 (-56%) | 201 | 404 | 100% |
+| + FP8 KV | 175 (-29%) / 860 / 894 | 53 / 0.3 / 127 | 92, 19,174 | 21.2 (-58%) | 0.106 (-63%) | 259 | 409 | 100% |
+| + speculative (all levers) | 152 (-38%) / 740 / 779 | 28 / 0.1 / 127 | 92, 19,174 | 16.8 (-67%) | 0.067 (-77%) | 546 | 458 | 100% |
+| All levers, INT4 KV | 150 (-39%) / 714 / 753 | 25 / 0.1 / 127 | 92, 19,174 | 16.6 (-67%) | 0.061 (-79%) | 621 | 460 | 100% |
+| Disaggregated + prefix cache | 188 (-23%) / 999 / 1027 | 68 / 0.1 / 127 | 92, 19,174 | 20.6 (-59%) | 0.087 (-70%) | 145 | 379 | 100% |
+| Disaggregated + prefix cache + FP8 KV | 177 (-28%) / 870 / 900 | 55 / 0.1 / 127 | 92, 19,174 | 19.4 (-61%) | 0.074 (-74%) | 216 | 408 | 100% |
+
+#### llama3-8b on SRAM-ASIC (illustrative) (8 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 175 / 1064 / 1112 | 52 / 0.6 / 127 | 92, 19,174 | 57.4 | 0.474 | 199 | 51 | 100% |
+| Prefix caching | 163 (-7%) / 826 / 862 | 42 / 0.0 / 127 | 92, 19,174 | 43.2 (-25%) | 0.323 (-32%) | 278 | 53 | 100% |
+| Keep KV pinned over tool waits | 165 (-6%) / 859 / 894 | 44 / 0.1 / 127 | 92, 19,174 | 43.2 (-25%) | 0.316 (-33%) | 263 | 53 | 100% |
+| Swap KV to host over tool waits | 175 (-0%) / 996 / 1022 | 49 / 0.3 / 127 | 92, 19,174 | 43.7 (-24%) | 0.414 (-13%) | 197 | 51 | 100% |
+| Adaptive per wait (InferCept-style) | 167 (-5%) / 868 / 900 | 46 / 0.2 / 127 | 92, 19,174 | 44.0 (-23%) | 0.339 (-28%) | 245 | 53 | 100% |
+| Chunked prefill, 2,048-token budget | 175 (-0%) / 1031 / 1083 | 51 / 0.9 / 127 | 92, 19,174 | 58.1 (+1%) | 0.454 (-4%) | 211 | 52 | 100% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 151 (-14%) / 879 / 950 | 24 / 0.8 / 127 | 92, 19,174 | 51.2 (-11%) | 0.320 (-32%) | 544 | 58 | 100% |
+| FP8 KV cache | 170 (-3%) / 965 / 1012 | 44 / 0.8 / 127 | 92, 19,174 | 55.2 (-4%) | 0.409 (-14%) | 289 | 52 | 100% |
+| INT4 KV cache | 165 (-6%) / 931 / 993 | 40 / 0.6 / 127 | 92, 19,174 | 54.6 (-5%) | 0.375 (-21%) | 362 | 54 | 100% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 176 (+0%) / 1058 / 1097 | 53 / 0.8 / 127 | 92, 19,174 | 56.6 (-1%) | 0.467 (-1%) | 202 | 51 | 100% |
+| Disaggregated 1P1D (same devices) | 183 (+4%) / 1090 / 1141 | 59 / 1.5 / 127 | 92, 19,174 | 57.2 (-0%) | 0.442 (-7%) | 181 | 50 | 96% |
+| Prefix cache + keep | 165 (-6%) / 839 / 871 | 44 / 0.1 / 127 | 92, 19,174 | 42.4 (-26%) | 0.311 (-34%) | 267 | 54 | 100% |
+| Prefix cache + swap | 174 (-1%) / 1010 / 1044 | 49 / 0.4 / 127 | 92, 19,174 | 44.4 (-23%) | 0.404 (-15%) | 200 | 50 | 100% |
+| Prefix cache + adaptive | 169 (-4%) / 907 / 942 | 47 / 0.1 / 127 | 92, 19,174 | 43.6 (-24%) | 0.369 (-22%) | 234 | 50 | 100% |
+| + chunked prefill | 170 (-3%) / 909 / 952 | 48 / 0.3 / 127 | 92, 19,174 | 43.9 (-24%) | 0.369 (-22%) | 231 | 51 | 100% |
+| + FP8 KV | 161 (-8%) / 803 / 841 | 38 / 0.2 / 127 | 92, 19,174 | 40.9 (-29%) | 0.276 (-42%) | 339 | 54 | 100% |
+| + speculative (all levers) | 142 (-19%) / 689 / 736 | 16 / 0.2 / 127 | 92, 19,174 | 35.0 (-39%) | 0.160 (-66%) | 899 | 53 | 100% |
+| All levers, INT4 KV | 140 (-20%) / 664 / 707 | 14 / 0.1 / 127 | 92, 19,174 | 34.1 (-41%) | 0.130 (-73%) | 1079 | 53 | 100% |
+| Disaggregated + prefix cache | 177 (+1%) / 975 / 1001 | 57 / 0.0 / 127 | 92, 19,174 | 43.1 (-25%) | 0.254 (-46%) | 153 | 51 | 100% |
+| Disaggregated + prefix cache + FP8 KV | 163 (-7%) / 819 / 851 | 40 / 0.0 / 127 | 92, 19,174 | 40.2 (-30%) | 0.197 (-58%) | 262 | 54 | 100% |
+
+#### llama3-70b on H100-SXM (4 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 954 / 6509 / 6679 | 809 / 62.5 / 115 | 92, 19,174 | 543.3 | 2.486 | 17 | 34 | 2% |
+| Prefix caching | 370 (-61%) / 1745 / 1759 | 263 / 1.0 / 122 | 92, 19,174 | 133.4 (-75%) | 0.682 (-73%) | 53 | 67 | 99% |
+| Keep KV pinned over tool waits | 386 (-60%) / 2110 / 2113 | 274 / 8.2 / 126 | 92, 19,174 | 142.8 (-74%) | 0.796 (-68%) | 54 | 65 | 80% |
+| Swap KV to host over tool waits | 461 (-52%) / 2379 / 2404 | 345 / 10.1 / 122 | 92, 19,174 | 147.1 (-73%) | 0.899 (-64%) | 41 | 59 | 66% |
+| Adaptive per wait (InferCept-style) | 391 (-59%) / 1999 / 2021 | 277 / 9.6 / 122 | 92, 19,174 | 142.6 (-74%) | 0.757 (-70%) | 53 | 68 | 84% |
+| Chunked prefill, 2,048-token budget | 896 (-6%) / 6254 / 6466 | 738 / 72.2 / 116 | 92, 19,174 | 542.6 (-0%) | 2.381 (-4%) | 17 | 35 | 1% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 790 (-17%) / 5986 / 6235 | 609 / 82.4 / 120 | 92, 19,174 | 508.5 (-6%) | 2.241 (-10%) | 21 | 41 | 2% |
+| FP8 KV cache | 904 (-5%) / 6514 / 6555 | 746 / 68.8 / 116 | 92, 19,174 | 535.7 (-1%) | 2.431 (-2%) | 18 | 36 | 1% |
+| INT4 KV cache | 982 (+3%) / 6197 / 6413 | 837 / 69.0 / 112 | 92, 19,174 | 539.0 (-1%) | 2.394 (-4%) | 18 | 36 | 2% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 959 (+0%) / 6394 / 6669 | 824 / 41.7 / 112 | 92, 19,174 | 535.2 (-1%) | 2.474 (-0%) | 17 | 34 | 1% |
+| Disaggregated 1P1D (same devices) | 1264 (+33%) / 9020 / 9415 | 312 / 825.6 / 127 | 92, 19,174 | 629.7 (+16%) | 3.008 (+21%) | 58 | 26 | 0% |
+| Prefix cache + keep | 363 (-62%) / 1732 / 1754 | 256 / 1.0 / 126 | 92, 19,174 | 122.5 (-77%) | 0.630 (-75%) | 54 | 69 | 97% |
+| Prefix cache + swap | 446 (-53%) / 2172 / 2188 | 339 / 1.7 / 122 | 92, 19,174 | 128.8 (-76%) | 0.796 (-68%) | 42 | 61 | 74% |
+| Prefix cache + adaptive | 363 (-62%) / 1878 / 1917 | 256 / 1.2 / 122 | 92, 19,174 | 124.1 (-77%) | 0.677 (-73%) | 52 | 68 | 97% |
+| + chunked prefill | 366 (-62%) / 1883 / 1915 | 258 / 2.1 / 122 | 92, 19,174 | 126.2 (-77%) | 0.676 (-73%) | 53 | 68 | 96% |
+| + FP8 KV | 337 (-65%) / 1670 / 1688 | 231 / 1.2 / 122 | 92, 19,174 | 119.0 (-78%) | 0.604 (-76%) | 61 | 73 | 96% |
+| + speculative (all levers) | 226 (-76%) / 1122 / 1133 | 109 / 4.4 / 127 | 92, 19,174 | 86.4 (-84%) | 0.383 (-85%) | 141 | 91 | 97% |
+| All levers, INT4 KV | 218 (-77%) / 1053 / 1086 | 98 / 2.4 / 126 | 92, 19,174 | 84.3 (-84%) | 0.361 (-85%) | 153 | 92 | 98% |
+| Disaggregated + prefix cache | 389 (-59%) / 2012 / 2016 | 282 / 1.5 / 122 | 92, 19,174 | 115.0 (-79%) | 0.481 (-81%) | 42 | 66 | 74% |
+| Disaggregated + prefix cache + FP8 KV | 347 (-64%) / 1707 / 1710 | 240 / 1.8 / 122 | 92, 19,174 | 107.7 (-80%) | 0.419 (-83%) | 55 | 71 | 99% |
+
+#### llama3-70b on B200 (2 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 837 / 5645 / 5904 | 703 / 42.7 / 115 | 92, 19,174 | 333.6 | 1.814 | 20 | 76 | 2% |
+| Prefix caching | 323 (-61%) / 1553 / 1553 | 216 / 1.7 / 122 | 92, 19,174 | 92.0 (-72%) | 0.498 (-73%) | 64 | 137 | 100% |
+| Keep KV pinned over tool waits | 329 (-61%) / 1789 / 1797 | 217 / 6.1 / 122 | 92, 19,174 | 96.2 (-71%) | 0.540 (-70%) | 64 | 135 | 86% |
+| Swap KV to host over tool waits | 399 (-52%) / 2222 / 2226 | 284 / 9.2 / 122 | 92, 19,174 | 98.9 (-70%) | 0.670 (-63%) | 48 | 126 | 76% |
+| Adaptive per wait (InferCept-style) | 338 (-60%) / 1802 / 1813 | 230 / 4.1 / 122 | 92, 19,174 | 97.4 (-71%) | 0.542 (-70%) | 63 | 138 | 87% |
+| Chunked prefill, 2,048-token budget | 756 (-10%) / 5408 / 5627 | 603 / 59.7 / 115 | 92, 19,174 | 330.1 (-1%) | 1.739 (-4%) | 20 | 79 | 3% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 687 (-18%) / 5210 / 5394 | 525 / 71.1 / 112 | 92, 19,174 | 308.4 (-8%) | 1.638 (-10%) | 25 | 87 | 5% |
+| FP8 KV cache | 797 (-5%) / 5566 / 5737 | 657 / 63.9 / 112 | 92, 19,174 | 326.2 (-2%) | 1.768 (-3%) | 20 | 84 | 3% |
+| INT4 KV cache | 746 (-11%) / 5472 / 5634 | 600 / 54.2 / 122 | 92, 19,174 | 323.8 (-3%) | 1.748 (-4%) | 20 | 78 | 3% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 858 (+2%) / 5704 / 5896 | 718 / 54.5 / 115 | 92, 19,174 | 333.0 (-0%) | 1.803 (-1%) | 20 | 75 | 3% |
+| Disaggregated 1P1D (same devices) | 1082 (+29%) / 7925 / 8277 | 263 / 693.2 / 126 | 92, 19,174 | 394.4 (+18%) | 2.173 (+20%) | 68 | 58 | 0% |
+| Prefix cache + keep | 314 (-62%) / 1557 / 1560 | 208 / 0.6 / 122 | 92, 19,174 | 85.8 (-74%) | 0.456 (-75%) | 66 | 135 | 98% |
+| Prefix cache + swap | 383 (-54%) / 1960 / 1988 | 276 / 1.3 / 122 | 92, 19,174 | 89.1 (-73%) | 0.600 (-67%) | 49 | 131 | 83% |
+| Prefix cache + adaptive | 326 (-61%) / 1634 / 1644 | 218 / 0.8 / 124 | 92, 19,174 | 85.7 (-74%) | 0.484 (-73%) | 63 | 142 | 98% |
+| + chunked prefill | 322 (-62%) / 1664 / 1669 | 215 / 1.4 / 122 | 92, 19,174 | 87.9 (-74%) | 0.470 (-74%) | 62 | 133 | 97% |
+| + FP8 KV | 303 (-64%) / 1487 / 1494 | 196 / 2.3 / 122 | 92, 19,174 | 85.7 (-74%) | 0.466 (-74%) | 74 | 147 | 98% |
+| + speculative (all levers) | 209 (-75%) / 1045 / 1056 | 91 / 1.3 / 127 | 92, 19,174 | 62.7 (-81%) | 0.284 (-84%) | 172 | 179 | 98% |
+| All levers, INT4 KV | 204 (-76%) / 989 / 1028 | 85 / 2.0 / 127 | 92, 19,174 | 61.9 (-81%) | 0.274 (-85%) | 184 | 189 | 98% |
+| Disaggregated + prefix cache | 342 (-59%) / 1773 / 1784 | 236 / 0.7 / 122 | 92, 19,174 | 76.5 (-77%) | 0.349 (-81%) | 50 | 138 | 90% |
+| Disaggregated + prefix cache + FP8 KV | 308 (-63%) / 1529 / 1531 | 201 / 1.3 / 122 | 92, 19,174 | 72.1 (-78%) | 0.309 (-83%) | 65 | 143 | 100% |
+
+#### llama3-70b on SRAM-ASIC (illustrative) (64 per instance), preset `agent`
+
+| Lever | Task latency p50 / p95 / p99 (s) | of p50: model / queue / tool (s) | Steps, output tokens per task (p50) | Energy per task p50 (kJ) | Cost per successful task ($) | tok/s/user | tok/s/device | Steps within SLO |
+|---|---|---|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 173 / 929 / 976 | 49 / 0.6 / 127 | 92, 19,174 | 449.0 | 3.151 | 305 | 7 | 100% |
+| Prefix caching | 160 (-7%) / 758 / 793 | 38 / 0.0 / 127 | 92, 19,174 | 337.2 (-25%) | 2.151 (-32%) | 364 | 7 | 100% |
+| Keep KV pinned over tool waits | 161 (-7%) / 770 / 802 | 38 / 0.1 / 127 | 92, 19,174 | 336.6 (-25%) | 2.061 (-35%) | 355 | 7 | 100% |
+| Swap KV to host over tool waits | 185 (+7%) / 1063 / 1118 | 63 / 1.2 / 127 | 92, 19,174 | 363.3 (-19%) | 3.824 (+21%) | 210 | 6 | 99% |
+| Adaptive per wait (InferCept-style) | 161 (-7%) / 773 / 806 | 39 / 0.1 / 127 | 92, 19,174 | 337.1 (-25%) | 2.055 (-35%) | 352 | 7 | 100% |
+| Chunked prefill, 2,048-token budget | 171 (-1%) / 919 / 970 | 47 / 0.7 / 127 | 92, 19,174 | 451.7 (+1%) | 3.073 (-2%) | 314 | 6 | 100% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 150 (-13%) / 808 / 862 | 22 / 1.4 / 127 | 92, 19,174 | 394.3 (-12%) | 2.138 (-32%) | 802 | 7 | 100% |
+| FP8 KV cache | 170 (-2%) / 909 / 952 | 44 / 0.8 / 127 | 92, 19,174 | 440.1 (-2%) | 2.985 (-5%) | 353 | 7 | 100% |
+| INT4 KV cache | 169 (-2%) / 888 / 940 | 44 / 0.7 / 127 | 92, 19,174 | 440.3 (-2%) | 2.890 (-8%) | 387 | 7 | 100% |
+| Skip the LM head on prompt tokens (the engine lever of INV-01) | 172 (-0%) / 925 / 973 | 49 / 0.7 / 127 | 92, 19,174 | 446.6 (-1%) | 3.117 (-1%) | 305 | 6 | 100% |
+| Disaggregated 1P1D (same devices) | 180 (+4%) / 1001 / 1063 | 53 / 1.8 / 127 | 92, 19,174 | 451.6 (+1%) | 3.012 (-4%) | 182 | 6 | 99% |
+| Prefix cache + keep | 161 (-7%) / 764 / 797 | 38 / 0.0 / 127 | 92, 19,174 | 332.3 (-26%) | 1.986 (-37%) | 357 | 7 | 100% |
+| Prefix cache + swap | 185 (+7%) / 1065 / 1069 | 60 / 1.0 / 127 | 92, 19,174 | 349.8 (-22%) | 3.794 (+20%) | 211 | 6 | 100% |
+| Prefix cache + adaptive | 161 (-7%) / 820 / 880 | 38 / 0.1 / 127 | 92, 19,174 | 352.3 (-22%) | 2.356 (-25%) | 358 | 7 | 100% |
+| + chunked prefill | 161 (-7%) / 817 / 876 | 39 / 0.1 / 127 | 92, 19,174 | 349.2 (-22%) | 2.293 (-27%) | 357 | 7 | 100% |
+| + FP8 KV | 162 (-7%) / 798 / 842 | 38 / 0.3 / 127 | 92, 19,174 | 335.8 (-25%) | 2.192 (-30%) | 384 | 7 | 100% |
+| + speculative (all levers) | 144 (-17%) / 711 / 761 | 17 / 0.2 / 127 | 92, 19,174 | 285.0 (-37%) | 1.444 (-54%) | 983 | 7 | 100% |
+| All levers, INT4 KV | 142 (-18%) / 680 / 724 | 16 / 0.1 / 127 | 92, 19,174 | 280.7 (-37%) | 1.168 (-63%) | 1037 | 7 | 100% |
+| Disaggregated + prefix cache | 174 (+1%) / 925 / 972 | 49 / 0.0 / 127 | 92, 19,174 | 341.5 (-24%) | 1.743 (-45%) | 161 | 7 | 97% |
+| Disaggregated + prefix cache + FP8 KV | 165 (-5%) / 800 / 843 | 41 / 0.0 / 127 | 92, 19,174 | 325.8 (-27%) | 1.470 (-53%) | 261 | 7 | 100% |
+
+
+### Interactivity against throughput (Pareto frontiers)
+
+Each point is one offered load (0.01, 0.03, 0.1, 0.3, 1 sessions per second); tokens/s/user is the median over model calls of 1/TPOT, tokens/s/device is the output tokens of the steps finishing in the steady window over the window and the devices. Charts: `examples/agentic_pareto_<model>_<preset>.png`.
+
+| Model | Preset | System | Frontier points (lever @ sessions/s -> tokens/s/user, tokens/s/device) |
+|---|---|---|---|
+| llama3-8b | agent | H100-SXM | all @ 0.01 -> 268, 201; all @ 0.03 -> 215, 413; all @ 0.1 -> 158, 834; all @ 0.3 -> 152, 1020; all @ 1 -> 146, 1385 |
+| llama3-8b | agent | B200 | all @ 0.01 -> 619, 111; all @ 0.03 -> 569, 464; all @ 0.1 -> 464, 1061; all @ 0.3 -> 448, 1274; all @ 1 -> 445, 1957 |
+| llama3-8b | agent | SRAM-ASIC (illustrative) | all @ 0.01 -> 1048, 14; all @ 0.03 -> 964, 61; all @ 0.1 -> 759, 143; all @ 0.3 -> 721, 160; all @ 1 -> 709, 256 |
+| llama3-8b | agent-measured | H100-SXM | all @ 0.01 -> 251, 60; all @ 0.03 -> 224, 176; all @ 0.1 -> 122, 486; all @ 0.3 -> 58, 563 |
+| llama3-8b | agent-measured | B200 | all @ 0.01 -> 564, 54; all @ 0.03 -> 540, 141; all @ 0.1 -> 436, 592; all @ 0.3 -> 257, 1094; all @ 1 -> 169, 1689 |
+| llama3-8b | agent-measured | SRAM-ASIC (illustrative) | all @ 0.01 -> 858, 7; all @ 0.03 -> 819, 18; all @ 0.1 -> 654, 78; all @ 0.3 -> 428, 142; all @ 1 -> 235, 263 |
+| llama3-70b | agent | H100-SXM | all @ 0.01 -> 158, 43; all @ 0.03 -> 136, 108; all @ 0.1 -> 121, 194; all @ 0.3 -> 119, 230; all @ 1 -> 117, 308 |
+| llama3-70b | agent | B200 | all @ 0.01 -> 188, 113; all @ 0.03 -> 166, 213; all @ 0.1 -> 149, 419; all @ 0.3 -> 146, 495; all @ 1 -> 144, 632 |
+| llama3-70b | agent | SRAM-ASIC (illustrative) | all @ 0.01 -> 1037, 2; all @ 0.03 -> 1007, 8; all @ 0.1 -> 953, 18; all @ 1 -> 951, 33 |
+| llama3-70b | agent-measured | H100-SXM | all @ 0.01 -> 157, 60; all @ 0.1 -> 98, 99; all @ 0.3 -> 58, 113 |
+| llama3-70b | agent-measured | B200 | all @ 0.01 -> 186, 140; all @ 0.1 -> 129, 278; all @ 0.3 -> 82, 315 |
+| llama3-70b | agent-measured | SRAM-ASIC (illustrative) | all @ 0.01 -> 976, 1; all @ 0.03 -> 955, 2; all @ 0.1 -> 905, 10; all @ 0.3 -> 814, 26; all @ 1 -> 658, 47 |
+
+### Trends
+
+**Tool-wait fraction** (the trace's waits scaled by 0.25, 0.5, 1, 2, 4), preset `agent`:
+
+| Model | System | Lever | Wait scale | Tool-wait share of task time | Task latency p50 (s) | Cost per successful task ($) | tok/s/device |
+|---|---|---|---|---|---|---|---|
+| llama3-70b | B200 | prefix | 0.25 | 12% | 260 | 0.429 | 164 |
+| llama3-70b | B200 | prefix | 0.5 | 22% | 283 | 0.451 | 152 |
+| llama3-70b | B200 | prefix | 1.0 | 38% | 323 | 0.498 | 137 |
+| llama3-70b | B200 | prefix | 2.0 | 57% | 440 | 0.592 | 123 |
+| llama3-70b | B200 | prefix | 4.0 | 75% | 687 | 0.715 | 80 |
+| llama3-70b | B200 | prefix+adaptive | 0.25 | 12% | 239 | 0.408 | 172 |
+| llama3-70b | B200 | prefix+adaptive | 0.5 | 22% | 269 | 0.435 | 159 |
+| llama3-70b | B200 | prefix+adaptive | 1.0 | 37% | 326 | 0.484 | 142 |
+| llama3-70b | B200 | prefix+adaptive | 2.0 | 52% | 453 | 0.630 | 120 |
+| llama3-70b | B200 | prefix+adaptive | 4.0 | 70% | 717 | 0.779 | 77 |
+| llama3-70b | H100-SXM | prefix | 0.25 | 10% | 308 | 0.597 | 71 |
+| llama3-70b | H100-SXM | prefix | 0.5 | 19% | 326 | 0.624 | 67 |
+| llama3-70b | H100-SXM | prefix | 1.0 | 33% | 370 | 0.682 | 67 |
+| llama3-70b | H100-SXM | prefix | 2.0 | 53% | 476 | 0.791 | 57 |
+| llama3-70b | H100-SXM | prefix | 4.0 | 71% | 720 | 0.968 | 38 |
+| llama3-70b | H100-SXM | prefix+adaptive | 0.25 | 10% | 305 | 0.547 | 75 |
+| llama3-70b | H100-SXM | prefix+adaptive | 0.5 | 19% | 314 | 0.598 | 70 |
+| llama3-70b | H100-SXM | prefix+adaptive | 1.0 | 32% | 363 | 0.677 | 68 |
+| llama3-70b | H100-SXM | prefix+adaptive | 2.0 | 47% | 491 | 0.845 | 56 |
+| llama3-70b | H100-SXM | prefix+adaptive | 4.0 | 66% | 751 | 1.039 | 37 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 0.25 | 45% | 65 | 1.699 | 12 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 0.5 | 64% | 97 | 1.895 | 9 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 1.0 | 79% | 160 | 2.151 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 2.0 | 89% | 287 | 2.380 | 5 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 4.0 | 94% | 541 | 2.516 | 3 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 0.25 | 43% | 67 | 1.758 | 11 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 0.5 | 61% | 98 | 1.975 | 9 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 1.0 | 76% | 161 | 2.356 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 2.0 | 87% | 288 | 2.607 | 5 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 4.0 | 93% | 542 | 2.828 | 3 |
+| llama3-8b | B200 | prefix | 0.25 | 30% | 86 | 0.097 | 631 |
+| llama3-8b | B200 | prefix | 0.5 | 49% | 115 | 0.104 | 470 |
+| llama3-8b | B200 | prefix | 1.0 | 69% | 178 | 0.118 | 407 |
+| llama3-8b | B200 | prefix | 2.0 | 83% | 303 | 0.131 | 285 |
+| llama3-8b | B200 | prefix | 4.0 | 91% | 555 | 0.144 | 190 |
+| llama3-8b | B200 | prefix+adaptive | 0.25 | 29% | 88 | 0.102 | 631 |
+| llama3-8b | B200 | prefix+adaptive | 0.5 | 47% | 117 | 0.109 | 467 |
+| llama3-8b | B200 | prefix+adaptive | 1.0 | 65% | 183 | 0.129 | 405 |
+| llama3-8b | B200 | prefix+adaptive | 2.0 | 78% | 313 | 0.147 | 273 |
+| llama3-8b | B200 | prefix+adaptive | 4.0 | 89% | 565 | 0.165 | 187 |
+| llama3-8b | H100-SXM | prefix | 0.25 | 14% | 190 | 0.113 | 363 |
+| llama3-8b | H100-SXM | prefix | 0.5 | 26% | 208 | 0.117 | 357 |
+| llama3-8b | H100-SXM | prefix | 1.0 | 44% | 260 | 0.128 | 324 |
+| llama3-8b | H100-SXM | prefix | 2.0 | 66% | 373 | 0.145 | 267 |
+| llama3-8b | H100-SXM | prefix | 4.0 | 81% | 619 | 0.168 | 180 |
+| llama3-8b | H100-SXM | prefix+adaptive | 0.25 | 14% | 179 | 0.109 | 371 |
+| llama3-8b | H100-SXM | prefix+adaptive | 0.5 | 25% | 201 | 0.119 | 357 |
+| llama3-8b | H100-SXM | prefix+adaptive | 1.0 | 40% | 265 | 0.140 | 304 |
+| llama3-8b | H100-SXM | prefix+adaptive | 2.0 | 59% | 392 | 0.154 | 259 |
+| llama3-8b | H100-SXM | prefix+adaptive | 4.0 | 78% | 628 | 0.175 | 175 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 0.25 | 35% | 72 | 0.277 | 50 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 0.5 | 55% | 100 | 0.295 | 61 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 1.0 | 74% | 163 | 0.323 | 53 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 2.0 | 86% | 289 | 0.352 | 38 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 4.0 | 93% | 542 | 0.371 | 24 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 0.25 | 32% | 80 | 0.297 | 87 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 0.5 | 51% | 105 | 0.321 | 62 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 1.0 | 69% | 169 | 0.369 | 50 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 2.0 | 81% | 300 | 0.420 | 37 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 4.0 | 90% | 550 | 0.459 | 24 |
+
+**Shared-prefix length** (system prompt and tool definitions), preset `agent`:
+
+| Model | System | Lever | Shared tokens | Tool-wait share of task time | Task latency p50 (s) | Cost per successful task ($) | tok/s/device |
+|---|---|---|---|---|---|---|---|
+| llama3-70b | B200 | prefix | 1000 | 39% | 316 | 0.490 | 134 |
+| llama3-70b | B200 | prefix | 6000 | 38% | 323 | 0.498 | 137 |
+| llama3-70b | B200 | prefix | 16000 | 36% | 342 | 0.515 | 138 |
+| llama3-70b | B200 | prefix | 32000 | 34% | 376 | 0.544 | 131 |
+| llama3-70b | B200 | prefix | 48000 | 32% | 413 | 0.575 | 121 |
+| llama3-70b | B200 | prefix+adaptive | 1000 | 38% | 311 | 0.514 | 135 |
+| llama3-70b | B200 | prefix+adaptive | 6000 | 37% | 326 | 0.484 | 142 |
+| llama3-70b | B200 | prefix+adaptive | 16000 | 36% | 337 | 0.500 | 140 |
+| llama3-70b | B200 | prefix+adaptive | 32000 | 33% | 371 | 0.580 | 131 |
+| llama3-70b | B200 | prefix+adaptive | 48000 | 31% | 390 | 0.615 | 126 |
+| llama3-70b | H100-SXM | prefix | 1000 | 34% | 356 | 0.666 | 70 |
+| llama3-70b | H100-SXM | prefix | 6000 | 33% | 370 | 0.682 | 67 |
+| llama3-70b | H100-SXM | prefix | 16000 | 32% | 395 | 0.706 | 65 |
+| llama3-70b | H100-SXM | prefix | 32000 | 30% | 437 | 0.750 | 59 |
+| llama3-70b | H100-SXM | prefix | 48000 | 27% | 478 | 0.797 | 54 |
+| llama3-70b | H100-SXM | prefix+adaptive | 1000 | 33% | 359 | 0.667 | 68 |
+| llama3-70b | H100-SXM | prefix+adaptive | 6000 | 32% | 363 | 0.677 | 68 |
+| llama3-70b | H100-SXM | prefix+adaptive | 16000 | 31% | 386 | 0.739 | 65 |
+| llama3-70b | H100-SXM | prefix+adaptive | 32000 | 29% | 433 | 0.740 | 62 |
+| llama3-70b | H100-SXM | prefix+adaptive | 48000 | 27% | 466 | 0.791 | 56 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 1000 | 80% | 160 | 2.113 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 6000 | 79% | 160 | 2.151 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 16000 | 78% | 162 | 2.200 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 32000 | 77% | 165 | 2.327 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix | 48000 | 76% | 169 | 2.412 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 1000 | 77% | 160 | 2.240 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 6000 | 76% | 161 | 2.356 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 16000 | 74% | 164 | 2.543 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 32000 | 71% | 169 | 2.751 | 7 |
+| llama3-70b | SRAM-ASIC (illustrative) | prefix+adaptive | 48000 | 66% | 175 | 3.058 | 6 |
+| llama3-8b | B200 | prefix | 1000 | 71% | 175 | 0.115 | 409 |
+| llama3-8b | B200 | prefix | 6000 | 69% | 178 | 0.118 | 407 |
+| llama3-8b | B200 | prefix | 16000 | 67% | 184 | 0.125 | 402 |
+| llama3-8b | B200 | prefix | 32000 | 63% | 198 | 0.134 | 375 |
+| llama3-8b | B200 | prefix | 48000 | 59% | 211 | 0.145 | 354 |
+| llama3-8b | B200 | prefix+adaptive | 1000 | 66% | 179 | 0.122 | 402 |
+| llama3-8b | B200 | prefix+adaptive | 6000 | 65% | 183 | 0.129 | 405 |
+| llama3-8b | B200 | prefix+adaptive | 16000 | 62% | 190 | 0.135 | 389 |
+| llama3-8b | B200 | prefix+adaptive | 32000 | 58% | 208 | 0.143 | 366 |
+| llama3-8b | B200 | prefix+adaptive | 48000 | 53% | 223 | 0.153 | 343 |
+| llama3-8b | H100-SXM | prefix | 1000 | 46% | 244 | 0.123 | 345 |
+| llama3-8b | H100-SXM | prefix | 6000 | 44% | 260 | 0.128 | 324 |
+| llama3-8b | H100-SXM | prefix | 16000 | 40% | 288 | 0.137 | 283 |
+| llama3-8b | H100-SXM | prefix | 32000 | 35% | 346 | 0.154 | 237 |
+| llama3-8b | H100-SXM | prefix | 48000 | 31% | 412 | 0.172 | 230 |
+| llama3-8b | H100-SXM | prefix+adaptive | 1000 | 41% | 247 | 0.131 | 328 |
+| llama3-8b | H100-SXM | prefix+adaptive | 6000 | 40% | 265 | 0.140 | 304 |
+| llama3-8b | H100-SXM | prefix+adaptive | 16000 | 37% | 311 | 0.151 | 289 |
+| llama3-8b | H100-SXM | prefix+adaptive | 32000 | 33% | 355 | 0.168 | 255 |
+| llama3-8b | H100-SXM | prefix+adaptive | 48000 | 28% | 428 | 0.184 | 234 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 1000 | 75% | 160 | 0.312 | 54 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 6000 | 74% | 163 | 0.323 | 53 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 16000 | 71% | 169 | 0.351 | 51 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 32000 | 67% | 183 | 0.393 | 50 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix | 48000 | 62% | 199 | 0.437 | 43 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 1000 | 70% | 164 | 0.343 | 52 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 6000 | 69% | 169 | 0.369 | 50 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 16000 | 65% | 178 | 0.392 | 51 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 32000 | 60% | 198 | 0.443 | 45 |
+| llama3-8b | SRAM-ASIC (illustrative) | prefix+adaptive | 48000 | 55% | 213 | 0.483 | 44 |
+
+Concurrent sessions: the Pareto points above carry each run's mean concurrent sessions (`concurrent_sessions` in the JSON).
+

@@ -82,7 +82,7 @@ queueing theory.
   and is tested to match the Python exactly, every feature up to brief 34. **Agent sessions, the tool-wait KV policy and
   `sram-asic` (brief INV-02) are not in the JavaScript port or the Rust port yet; a later brief adds them, and no parity is
   claimed until then.**
-* 231 tests (187 before brief INV-02, which added 15 bit-identical digests and 29 agent tests): unit, invariant, analytic (M/D/1, Little's law), behavioural,
+* 233 tests (187 before brief INV-02, which added 15 bit-identical digests and 31 agent tests): unit, invariant, analytic (M/D/1, Little's law), behavioural,
   property-based (Hypothesis), power and energy, differential (fast path vs
   baseline, JS vs Python), the cost model pinned against an operator trace
   of the real Llama-3-8B, and (13, added 2026-10-04, `tests/test_hetero_pools.py`) heterogeneous pools, hand-off
@@ -136,7 +136,7 @@ queueing theory.
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .[dev]
-pytest                                   # 231 tests, about two minutes
+pytest                                   # 233 tests, about two minutes
 
 disagg-sim                               # one disaggregated run (70B, 4xH100 per instance)
 disagg-sim --compare                     # colocated vs disaggregated, same request stream
@@ -162,6 +162,10 @@ disagg-sim --mode colocated --model opt-13b --device a100-40g --devices-per-inst
            --prompt 161 --prompt-cv 1 --output 338 --output-cv 1 --rate 6 --kv-policy paged --preemption swap --host-link pcie4
 disagg-sim --mode colocated --model mistral-7b --device a100 --devices-per-instance 1 --prefill 1 --decode 0 \
            --prompt 384 --prompt-cv 0.19 --output 6 --output-cv 0.19 --turns 4 --rate 4 --prefix-caching
+
+# agent sessions (--requests counts sessions, --rate is sessions per second): prefix cache + adaptive KV policy over tool waits
+disagg-sim --mode colocated --model llama3-8b --devices-per-instance 1 --workload agent --requests 12 --rate 0.05 --kv-policy paged --prefix-caching --tool-wait-kv adaptive
+disagg-sim --mode colocated --model llama3-8b --device sram-asic --devices-per-instance 8 --workload agent-measured --requests 24 --rate 0.1 --kv-policy paged
 
 # levers II: parallelism, formats, speculative decoding, named workloads; the sweep
 disagg-sim --model opt-13b --device a100-40g --devices-per-instance 1 --prompt 161 --prompt-cv 1 --output 338 \
@@ -325,7 +329,45 @@ Llama-3-70B, 4 GPUs per instance, 1P1D, InfiniBand NDR hand-off, 800 requests (t
 GB200 differs from B200 here only in compute (1.111×), memory (186 GB against 180 GB) and board limit: decode, which
 is bandwidth-bound, is unchanged. Its 72-GPU NVLink domain is not modelled.
 
-**Ports.** JavaScript: everything, bit-exact. Rust
+### Agent sessions, tool waits and an SRAM-heavy ASIC (results.md section 29)
+
+Brief INV-02 (2026-12-04), for the [Inference Architecture Lab](https://github.com/BrendanJamesLynskey/Decoder_Architecture_Explorer)'s system-level rung (R4).
+`--workload agent` replays INV-01's `realistic` trace preset (about 50 tool-calling steps per task, a shared system prompt, tool
+results appended each step, tool waits, 5% of steps fanning out to three sub-agents); `agent-measured` replays the same generator driven by INV-03's
+measured statistics (one author's sessions on one provider). A step is one request, released a tool wait after the last; the session holds no request
+meanwhile. `--tool-wait-kv keep|swap|discard|adaptive` decides what happens to its KV cache during that wait. Task metrics (`agent_metrics.py`): latency on the
+critical path split into model, queue and tool time, steps and tokens per task, energy per task (static power shared by latency, so waits cost energy), cost per
+successful task under a labelled parse-failure model, at p50 / p95 / p99. The `sram-asic` device is a generic chip with 1 GiB of SRAM per chip over
+HBM, its figures stated rules over CACTI and INV-05 numbers, **illustrative**, and **Python only: the JavaScript and Rust ports do not include agent
+sessions, the tool-wait policy or this device yet; a later brief adds them, and no parity is claimed.** `examples/agentic.py` writes `examples/agentic.json`
+and charts (`agentic_pareto_*.png`: tokens/s/user against tokens/s/device; `agentic_levers_*.png`; `agentic_trend_*.png`).
+
+Lever table, Llama-3-8B on one H100 per instance, two instances, 0.1 sessions per second, 16 sessions, `agent` trace (the other five model/system
+pairs and the measured trace are in section 29):
+
+| Lever | Task latency p50 / p99 | Cost per successful task | Energy per task | tok/s/user | Steps within SLO |
+|---|---|---|---|---|---|
+| Baseline: paged KV, KV freed at tool waits, no cache | 503 s / 4145 s | $0.379 | 71.7 kJ | 31 | 17% |
+| Prefix caching | 260 s (-48%) / 1372 s | $0.128 (-66%) | 23.6 kJ (-67%) | 83 | 100% |
+| Keep KV pinned over tool waits | 263 s (-48%) / 1557 s | $0.143 (-62%) | 23.8 kJ (-67%) | 81 | 86% |
+| Swap KV to host over tool waits | 285 s (-43%) / 1769 s | $0.151 (-60%) | 24.9 kJ (-65%) | 66 | 88% |
+| Adaptive per wait (InferCept-style) | 272 s (-46%) / 1617 s | $0.149 (-61%) | 24.4 kJ (-66%) | 73 | 89% |
+| Chunked prefill, 2,048-token budget | 474 s (-6%) / 3992 s | $0.359 (-5%) | 72.4 kJ (+1%) | 33 | 18% |
+| Speculative, MTP head, gamma 3, alpha 0.7 | 409 s (-19%) / 3842 s | $0.344 (-9%) | 69.3 kJ (-3%) | 42 | 16% |
+| FP8 KV cache | 462 s (-8%) / 3939 s | $0.354 (-7%) | 69.1 kJ (-4%) | 36 | 18% |
+| INT4 KV cache | 457 s (-9%) / 3851 s | $0.342 (-10%) | 68.5 kJ (-4%) | 39 | 19% |
+| Disaggregated 1P1D, no prefix cache | 571 s (+14%) / 5333 s | $0.427 (+13%) | 77.8 kJ (+9%) | 100 | 3% |
+| Prefix cache + adaptive | 265 s (-47%) / 1513 s | $0.140 (-63%) | 22.2 kJ (-69%) | 75 | 98% |
+| All levers (prefix cache, adaptive, chunked, FP8 KV, speculative) | 185 s (-63%) / 963 s | $0.071 (-81%) | 16.6 kJ (-77%) | 219 | 98% |
+
+Three findings, each with its method and caveat in section 29: (1) keeping a session's KV between calls (a prefix cache, or pinning it across waits) is worth more than every
+other lever, and what is done with it during a wait matters little once a cache exists; (2) which KV policy wins depends on the context length: on the measured trace
+pinning collapses (kept contexts are dropped when the device fills) and swapping wins; (3) the illustrative SRAM chip decodes about 4x faster per user, yet its task latency
+improves only 23% because a task is mostly tool waiting, and its cost and energy per task are about 2x the H100's, most of the energy being the static power of idle chips. All
+numbers are single simulated runs with one seed, the cost model is a roofline with illustrative coefficients, prices are illustrative, and the parse-failure probability
+(0.05) is an assumption.
+
+**Ports.** JavaScript: everything up to brief 34, bit-exact (agent sessions, the tool-wait policy and `sram-asic` are Python only). Rust
 ([Rust_DES_Kernel](https://github.com/BrendanJamesLynskey/Rust_DES_Kernel)): heterogeneous pools only,
 bit-exact; KV hand-off compression and the CED option are **Python and JS only, not in the Rust port**; the Rust
 side rejects hand-off compression by name and the `*-ced` models as unknown models. The scheduling and KV-memory levers (sections 19–21) are also **Python and JS
@@ -341,7 +383,8 @@ clock) from the previous run; `--pools-from-json` re-renders 10, 14 and 15 from 
 `--ced-from-json` re-renders 16–18 from `examples/results_ced.json`, `--levers-from-json` re-renders 19–22
 from `examples/results_levers.json` and `--levers2-from-json` re-renders 23–25 from `examples/results_levers2.json`.
 Section 26 is always rendered from `examples/tradeoffs.json`, which only `examples/tradeoffs.py` writes.
-Section 28 (the device presets) is always rerun.
+Section 28 (the device presets) is always rerun. Section 29 (agent sessions) is rendered from `examples/agentic.json`, which only
+`examples/agentic.py` writes; `python examples/results.py --agentic-only` rewrites just that section.
 
 ---
 
