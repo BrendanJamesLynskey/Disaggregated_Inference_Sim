@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 import random
 
-from .metrics import _percentile_sorted
+from .metrics import _percentile_sorted, static_energy_j
 from .sim import SimResult
 from .workload import Request
 
@@ -73,7 +73,7 @@ def task_table(res: SimResult, *, p_parse: float = P_PARSE, max_retries: int = M
     for r in res.requests:
         if r.task is not None:
             groups.setdefault(r.task, []).append(r)
-    static_j = sum(i.cost.idle_w * res.horizon for i in res.instances)
+    static_j = sum(static_energy_j(res, i) for i in res.instances)
     rows = []
     for tid in sorted(groups):
         reqs = groups[tid]

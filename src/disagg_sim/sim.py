@@ -104,6 +104,12 @@ class SimConfig:
     # seconds, that "adaptive" assumes (it never sees the wait it is about to make).
     tool_wait_kv: str = "discard"
     tool_wait_estimate: float = 2.0
+    # Brief INV-06: clock enables and power gating while a device has nothing to run (the tool waits of an agent workload
+    # leave it idle). ``idle_gate_saving`` is the fraction of the device's static power (``idle_w``) saved during the time
+    # it is not executing a step, 0.0 (the default) charging static power for the whole run as before. It is a parameter
+    # of the hardware design, not a measured one (no source: an ASSUMPTION the screening sweeps over); it is applied to the
+    # static-energy accounting only, so timing is untouched and wake-up latency and gating-entry thresholds are not modelled.
+    idle_gate_saving: float = 0.0
 
     @property
     def scheduled(self) -> bool:
@@ -131,6 +137,8 @@ class SimConfig:
             parts.append(f"kv_policy={self.kv_policy}")
         if self.prefix_caching:
             parts.append("prefix_caching")
+        if self.idle_gate_saving:
+            parts.append(f"idle_gate_saving={self.idle_gate_saving}")
         if self.tool_wait_kv != "discard":
             parts.append(f"tool_wait_kv={self.tool_wait_kv}")
         for k in ("parallel", "prefill_parallel", "decode_parallel", "speculative"):

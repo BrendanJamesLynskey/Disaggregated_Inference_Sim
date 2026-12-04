@@ -221,6 +221,15 @@ def pools(cfg) -> dict:
     return out
 
 
+def static_energy_j(res: SimResult, inst) -> float:
+    """Static energy of one instance over the run: ``idle_w`` x horizon, less ``cfg.idle_gate_saving`` of the time the
+    instance was not executing a step (brief INV-06; the saving is 0.0 by default, which is the original expression)."""
+    s = res.cfg.idle_gate_saving
+    if not s:
+        return inst.cost.idle_w * res.horizon
+    return inst.cost.idle_w * (res.horizon - s * max(0.0, res.horizon - inst.busy))
+
+
 def energy_report(res: SimResult, out_tokens: int, slo_met: int) -> dict:
     """Energy = static power x wall time + dynamic energy of the work done + link energy.
 
@@ -232,7 +241,7 @@ def energy_report(res: SimResult, out_tokens: int, slo_met: int) -> dict:
     static = compute = memory = 0.0
     for i in res.instances:
         cm = i.cost
-        s_j = cm.idle_w * H
+        s_j = static_energy_j(res, i)
         c_j, m_j = i.compute_j, i.memory_j
         static, compute, memory = static + s_j, compute + c_j, memory + m_j
         avg = (s_j + c_j + m_j) / H

@@ -107,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "host memory, or choose per wait by expected cost (InferCept, arXiv:2402.01869)")
     g.add_argument("--tool-wait-estimate", type=float, default=2.0, metavar="S",
                    help="mean tool wait, seconds, that --tool-wait-kv adaptive assumes")
+    g.add_argument("--idle-gate-saving", type=float, default=0.0, metavar="F",
+                   help="fraction of static power (idle_w) saved while a device is not executing a step: clock enables and "
+                        "power gating through tool waits (brief INV-06; an ASSUMPTION, 0 = off)")
     g = p.add_argument_group("sessions with shared prefixes (the workload; --prompt is each turn's new input)")
     g.add_argument("--turns", type=int, default=1, help="turns per session (closed loop)")
     g.add_argument("--think", type=float, default=0.0, help="mean think time between turns, seconds")
@@ -222,7 +225,8 @@ def config_from_args(a) -> SimConfig:
                      preemption=a.preemption, host_link=host_link, prefix_caching=a.prefix_caching,
                      parallel=par, weight_format=a.weight_format, kv_format=a.kv_format,
                      compute_format=a.compute_format, speculative=spec, tool_wait_kv=a.tool_wait_kv,
-                     tool_wait_estimate=a.tool_wait_estimate, **pools)
+                     tool_wait_estimate=a.tool_wait_estimate,
+                     idle_gate_saving=a.idle_gate_saving, **pools)
 
 
 def workload_from_args(a, rate: float):
