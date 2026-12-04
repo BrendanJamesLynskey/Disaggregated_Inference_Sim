@@ -122,6 +122,28 @@ class SimConfig:
     tool_host_s: float = 0.0
     resume_priority: bool = False
     tool_wait_hint: bool = False
+    # Brief INV-12: where the per-step scheduling decision runs (batching, which session steps next, prefix-cache hit check,
+    # the keep/swap/discard choice at a tool wait). "none" (the default) charges nothing and reproduces every earlier number
+    # bit for bit. "host": each engine step waits for a host decision that costs ``sched_rtt_s`` (host-link round trip) plus
+    # host scheduler time ``sched_host_base_s + sched_host_per_seq_s * batch + sched_host_per_session_s * sessions``
+    # (a simple linear form: an ASSUMPTION). "onchip": ``sched_onchip_cycles`` device cycles at ``sched_clock_hz``
+    # (ASSUMPTIONS). "overlapped": the host decides step n+1 while the device runs step n (a zero-overhead scheduler,
+    # SGLang v0.4): only the part of the decision longer than the step is exposed, and the first step after an idle gap
+    # exposes it in full (nothing to overlap with). A prefix-cache hit check at admission and a KV-policy choice at a tool
+    # wait are decision events that add ``sched_event_s`` (host: a further round trip plus host work; onchip: the cycles)
+    # to the next step's decision. Per-decision host-link traffic is counted (``sched_step_bytes_per_seq`` each way per
+    # sequence per step, ``sched_event_bytes`` per event) but not timed beyond the round trip (a few bytes: nanoseconds).
+    # The exposed time is idle device time (static power is charged, or gated if ``idle_gate_saving``); no dynamic energy.
+    sched: str = "none"
+    sched_rtt_s: float = 0.0
+    sched_host_base_s: float = 0.0
+    sched_host_per_seq_s: float = 0.0
+    sched_host_per_session_s: float = 0.0
+    sched_host_event_s: float = 0.0
+    sched_onchip_cycles: int = 200
+    sched_clock_hz: float = 1.0e9
+    sched_step_bytes_per_seq: int = 8
+    sched_event_bytes: int = 64
 
     @property
     def scheduled(self) -> bool:
@@ -153,6 +175,8 @@ class SimConfig:
             parts.append(f"idle_gate_saving={self.idle_gate_saving}")
         if self.tool_wait_kv != "discard":
             parts.append(f"tool_wait_kv={self.tool_wait_kv}")
+        if self.sched != "none":
+            parts.append(f"sched={self.sched}")
         if self.early_dispatch or self.tool_host_s or self.resume_priority or self.tool_wait_hint:
             parts.append(f"tool levers early_dispatch={self.early_dispatch} tool_host_s={self.tool_host_s} "
                          f"resume_priority={self.resume_priority} tool_wait_hint={self.tool_wait_hint}")
@@ -213,6 +237,13 @@ class Instance:
         self.comm_j = 0.0           # ... and joules
         self.stage_busy = 0.0       # brief INV-10: stage-seconds busy, summed over pipeline stages (pipeline overlap only)
         self.draft_time = 0.0       # speculative decoding: seconds of draft passes
+        self.sched_exposed = 0.0    # brief INV-12: seconds a step waited for its scheduling decision
+        self.sched_decisions = 0    # ... decisions taken, host-link bytes they moved, events (hit checks, KV choices) folded in
+        self.sched_bytes = 0
+        self.sched_events = 0
+        self._sched_pending = 0
+        self._last_end = 0.0
+        self._last_step_s = 0.0
         self._wake: simpy.Event | None = None
         self.proc = self.env.process(self.run())
 
@@ -229,7 +260,30 @@ class Instance:
     def load(self) -> float:
         return len(self.queue) + len(self.running)
 
+    def sched_decision_s(self, batch: int) -> float:
+        """Brief INV-12: the time of one scheduling decision (``sched`` is not "none")."""
+        cfg = self.sim.cfg
+        ev = self._sched_pending
+        self._sched_pending = 0
+        self.sched_events += ev
+        self.sched_bytes += 2 * cfg.sched_step_bytes_per_seq * batch + cfg.sched_event_bytes * ev
+        if cfg.sched == "onchip":
+            return (1 + ev) * cfg.sched_onchip_cycles / cfg.sched_clock_hz
+        sessions = len(self.queue) + len(self.running) + len(getattr(self, "parked", ()))
+        return (cfg.sched_rtt_s + cfg.sched_host_base_s + cfg.sched_host_per_seq_s * batch
+                + cfg.sched_host_per_session_s * sessions
+                + ev * (cfg.sched_rtt_s + cfg.sched_host_event_s))
+
     def step(self, kind: str, cost, label: str, batch: int):
+        cfg = self.sim.cfg
+        if cfg.sched != "none":
+            d = self.sched_decision_s(batch)
+            self.sched_decisions += 1
+            if cfg.sched == "overlapped" and self.env.now <= self._last_end + 1e-15:
+                d = max(0.0, d - self._last_step_s)   # hidden behind the previous step's execution
+            if d > 0.0:
+                self.sched_exposed += d
+                yield self.env.timeout(d)
         start = self.env.now
         yield self.env.timeout(cost.time)
         self.busy += cost.time
@@ -245,6 +299,8 @@ class Instance:
             self.draft_time += cost.draft_time
         if cost.bound == "compute":
             self.compute_bound_time += cost.time
+        self._last_end = self.env.now
+        self._last_step_s = cost.time
         self.sim.tracer.span(self.name, kind, label, start, cost.time)
 
     def account_power(self, dt: float, ec: float, em: float, bound: str) -> None:
@@ -557,6 +613,7 @@ class ColocatedInstance(Instance):
 
 
 # ─────────────────────────────────────────────── brief 20A1: levers ──
+SCHED_MODES = ("none", "host", "onchip", "overlapped")
 TOOL_WAIT_KV = ("discard", "keep", "swap", "adaptive")
 BATCH_POLICIES = ("prefill-priority", "decode-priority", "chunked")
 KV_POLICIES = ("oracle", "pow2", "max", "paged")
@@ -861,6 +918,8 @@ class ScheduledInstance(Instance):
         if r.target == 0:
             r.target = r.prompt_len
         pk = self.parked.get(r.after) if (self.parked and r.after is not None) else None
+        if self.sim.cfg.prefix_caching or pk is not None:
+            self._sched_pending += 1          # brief INV-12: the prefix-cache hit check is a scheduling-decision event
         if pk is not None:                    # a parked context: its segments are pinned already
             nodes, hit, base = pk.nodes, pk.tokens, pk.covered
         else:
@@ -1028,6 +1087,7 @@ class ScheduledInstance(Instance):
     def finish_row(self, r: Request) -> None:
         if self.twk != "discard" and r.rid in self.sim.successor and r.alloc > 0:
             how = self.choose_park(r)
+            self._sched_pending += 1          # brief INV-12: the KV-policy choice at a tool wait is a decision event
             self.tw_counts[how] += 1
             if how != "discard":
                 self.park(r, how)
@@ -1494,6 +1554,10 @@ class Simulation:
             raise ValueError("ced_replay_on='decode' splits prefill across the two pools: mode='disagg' only")
         if ced_on_decode and cfg.fast_forward:
             raise ValueError("fast_forward does not model the CED replay step on decode")
+        if cfg.sched not in SCHED_MODES:
+            raise ValueError(f"unknown sched {cfg.sched!r} (one of {', '.join(SCHED_MODES)})")
+        if cfg.sched != "none" and cfg.fast_forward:
+            raise ValueError("sched host, onchip and overlapped charge a decision per step: not with fast_forward")
         self.scheduled = cfg.scheduled
         self.attrib = self.agent          # attribute each step's energy and device-seconds to its requests
         if self.scheduled:

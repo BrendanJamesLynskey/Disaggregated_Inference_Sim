@@ -31,7 +31,7 @@ from .fitted import load_fit
 from .hardware import DEVICE_PRESETS, KV_PRESETS, LINKS, MODELS, QUANT_FORMATS, Parallel
 from .metrics import format_report, summarise
 from .ppa import ppa_report
-from .sim import TOOL_WAIT_KV, SimConfig, simulate
+from .sim import SCHED_MODES, TOOL_WAIT_KV, SimConfig, simulate
 from .speculative import Speculative
 from .trace import write_trace
 from .workload import AGENT_WORKLOADS, WORKLOADS, LengthDist, chat_sessions, poisson_workload
@@ -107,6 +107,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "host memory, or choose per wait by expected cost (InferCept, arXiv:2402.01869)")
     g.add_argument("--tool-wait-estimate", type=float, default=2.0, metavar="S",
                    help="mean tool wait, seconds, that --tool-wait-kv adaptive assumes")
+    g.add_argument("--sched", choices=SCHED_MODES, default="none",
+                   help="where the per-step scheduling decision runs (brief INV-12): none = free (default), host, onchip, "
+                        "or overlapped (host decides step n+1 while the device runs step n)")
+    g.add_argument("--sched-rtt", type=float, default=0.0, metavar="S", help="host-link round trip per decision, seconds")
+    g.add_argument("--sched-host-base", type=float, default=0.0, metavar="S", help="host scheduler time per decision, seconds")
+    g.add_argument("--sched-host-per-seq", type=float, default=0.0, metavar="S", help="... plus this per sequence in the batch")
+    g.add_argument("--sched-host-per-session", type=float, default=0.0, metavar="S", help="... plus this per session held")
+    g.add_argument("--sched-host-event", type=float, default=0.0, metavar="S",
+                   help="host work per decision event (prefix-cache hit check, KV-policy choice), beyond a round trip")
+    g.add_argument("--sched-onchip-cycles", type=int, default=200, metavar="N", help="device cycles per on-chip decision (ASSUMPTION)")
+    g.add_argument("--sched-clock", type=float, default=1.0e9, metavar="HZ", help="device scheduler clock (ASSUMPTION)")
     g.add_argument("--idle-gate-saving", type=float, default=0.0, metavar="F",
                    help="fraction of static power (idle_w) saved while a device is not executing a step: clock enables and "
                         "power gating through tool waits (brief INV-06; an ASSUMPTION, 0 = off)")
@@ -230,7 +241,10 @@ def config_from_args(a) -> SimConfig:
                      parallel=par, weight_format=a.weight_format, kv_format=a.kv_format,
                      compute_format=a.compute_format, speculative=spec, tool_wait_kv=a.tool_wait_kv,
                      tool_wait_estimate=a.tool_wait_estimate,
-                     idle_gate_saving=a.idle_gate_saving, **pools)
+                     idle_gate_saving=a.idle_gate_saving, sched=a.sched, sched_rtt_s=a.sched_rtt,
+                     sched_host_base_s=a.sched_host_base, sched_host_per_seq_s=a.sched_host_per_seq,
+                     sched_host_per_session_s=a.sched_host_per_session, sched_host_event_s=a.sched_host_event,
+                     sched_onchip_cycles=a.sched_onchip_cycles, sched_clock_hz=a.sched_clock, **pools)
 
 
 def workload_from_args(a, rate: float):

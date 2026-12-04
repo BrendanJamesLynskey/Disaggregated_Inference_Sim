@@ -219,6 +219,17 @@ def parallel_report(res: SimResult) -> dict:
     return out
 
 
+def sched_report(res: SimResult) -> dict:
+    """Brief INV-12: scheduling-placement totals over every instance (all zero with ``sched`` off)."""
+    ins = res.instances
+    steps = sum(i.steps for i in ins)
+    exposed = sum(i.sched_exposed for i in ins)
+    busy = sum(i.busy for i in ins)
+    return {"mode": res.cfg.sched, "decisions": sum(i.sched_decisions for i in ins), "events": sum(i.sched_events for i in ins),
+            "exposed_s": exposed, "exposed_frac_of_busy": exposed / busy if busy else 0.0,
+            "host_link_bytes": sum(i.sched_bytes for i in ins), "mean_exposed_per_step_s": exposed / steps if steps else 0.0}
+
+
 def pools(cfg) -> dict:
     """Which device, and how many per instance, each pool runs on."""
     out = {}

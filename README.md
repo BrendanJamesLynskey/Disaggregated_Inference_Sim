@@ -475,6 +475,28 @@ accounting, memory (KV capacity unchanged, never over-committed).
 with M in {2, 4, pp} (67 runs, `examples/pipeline_overlap.json`, cache and log beside it) and scores them with INV-08's rules. Results and
 what they mean: `examples/results.md` section 32 and the Inference Architecture Lab's `results/investigation/inv10_pipeline_overlap.md`.
 
+## Scheduling placement: host or on-chip (brief INV-12, opt-in)
+
+`SimConfig.sched` (CLI `--sched none|host|onchip|overlapped`, default `none` = off) charges every engine step the time of the scheduling
+decision that precedes it. `host`: the step waits for `sched_rtt_s` (host-link round trip) plus host scheduler time
+`sched_host_base_s + sched_host_per_seq_s x batch + sched_host_per_session_s x sessions held` (a simple linear form: an ASSUMPTION). `onchip`:
+`sched_onchip_cycles` device cycles at `sched_clock_hz` (default 200 cycles at 1 GHz: ASSUMPTION, range 50 to 2,000). `overlapped`: the host decides step n+1
+while the device runs step n (the zero-overhead scheduler of SGLang v0.4, read from its blog post), so only the part of the decision longer than the previous
+step is exposed; the first step after an idle gap exposes it in full. Two decisions that need device data are counted as events and added to the next step's
+decision: the prefix-cache hit check at an admission and the KV-policy choice (keep, swap, discard) at a tool wait (`sched_host_event_s` of host work plus a
+round trip on `host` and `overlapped`, the cycles on `onchip`). Host-link traffic per decision is counted (`sched_step_bytes_per_seq` = 8 each way, `sched_event_bytes`
+= 64: ASSUMPTIONS), not timed. The wait is idle device time (static power charged, or gated by `idle_gate_saving`); no dynamic energy; `metrics.sched_report(res)`
+gives decisions, events, exposed seconds and bytes. Not with `fast_forward`.
+
+With the option off every number is **bit-identical**: `tests/test_sched_inv12.py` (23 tests) runs the 14 INV-02 golden cases (digests of
+`tests/fixtures/inv02_golden.json`) with the new fields at their defaults, compares default against explicit-off field for field, and checks that a zero-cost `host`
+run equals off; then the orderings (off <= onchip <= overlapped <= host on an open-loop workload), `overlapped` = `onchip` plus the first step's decision when the
+decision is below the step time, the excess exposed when it is above, a hand-computed host and on-chip step time, monotonic in round trip, events priced, bad inputs refused.
+
+`examples/sched_placement.py` sweeps it (480 runs: H100, INV-08's four-HBM-stack chip and 1 GiB-SRAM chip x Llama-3-8B and 70B x `agent` and `agent-measured` x 0.1 and 1.0
+sessions/s x round trip 2, 10, 50 us x host base 20 us, 200 us, 2 ms; `examples/sched_placement.json`, cache beside it). Results: `examples/results.md` section 33 and the
+Inference Architecture Lab's `results/investigation/inv12_who_schedules.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With
