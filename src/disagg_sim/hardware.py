@@ -373,9 +373,23 @@ SRAM_ASIC = Accelerator("SRAM-ASIC (illustrative)", peak_flops=1000 * TB, mem_bw
 
 ACCELERATORS = {"h100": H100_SXM, "a100": A100_SXM, "a100-40g": A100_40G, "h200": H200_SXM, "b200": B200,
                 "gb200": GB200}
+# Brief INV-07 presets for small cloud GPUs (Colab / budget rentals), ILLUSTRATIVE, Python only (not in ``ACCELERATORS``,
+# which the JavaScript port also has). Peaks are NVIDIA datasheet figures, dense (the sheets quote sparse figures at twice):
+#   T4 (NVIDIA T4 datasheet): Turing has no BF16 tensor path, so ``peak_flops`` is the dense FP16 tensor rate, 65 TFLOPS;
+#       INT8 130 TOPS; 16 GB GDDR6 at 320 GB/s; 70 W board limit, PCIe Gen3 x16 (~16 GB/s, below the pcie4 link).
+#   L4 (NVIDIA L4 datasheet): FP16/BF16 tensor 121 TFLOPS dense (242 sparse), FP8 and INT8 242 dense; 24 GB GDDR6 at
+#       300 GB/s; 72 W board limit; PCIe Gen4 x16.
+# Idle power (T4 10 W, L4 16 W) and the dynamic coefficients (pJ/FLOP from the board limit over the peak rate; GDDR6 at
+# 80 pJ/byte, above HBM's) are this simulator's assumptions, to be replaced by INV-07 measurements.
+T4 = Accelerator("T4", peak_flops=65 * TB, mem_bw=0.32 * TB, mem_capacity=16 * GB, tdp_w=70.0, idle_w=10.0,
+                 pj_per_flop=0.8, pj_per_byte=80.0, native_formats=(("int8", 2.0),), scale_up="pcie4")
+L4 = Accelerator("L4", peak_flops=121 * TB, mem_bw=0.3 * TB, mem_capacity=24 * GB, tdp_w=72.0, idle_w=16.0,
+                 pj_per_flop=0.4, pj_per_byte=80.0, native_formats=(("fp8", 2.0), ("int8", 2.0)), scale_up="pcie4")
+SMALL_GPU_PRESETS = {"t4": T4, "l4": L4}
+
 # Every device the CLI and the sweeps accept. ``ACCELERATORS`` stays the set the JavaScript port also has (a test pins
 # the two equal); the SRAM-heavy ASIC is Python only.
-DEVICE_PRESETS = {**ACCELERATORS, "sram-asic": SRAM_ASIC}
+DEVICE_PRESETS = {**ACCELERATORS, **SMALL_GPU_PRESETS, "sram-asic": SRAM_ASIC}
 
 
 @dataclass(frozen=True)

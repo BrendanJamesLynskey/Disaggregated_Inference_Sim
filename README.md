@@ -75,6 +75,7 @@ queueing theory.
   (InferCept, [arXiv:2402.01869](https://arxiv.org/abs/2402.01869)); per-task metrics (critical-path latency split into
   model, queue and tool time, steps, tokens, energy including static power during waits, cost per successful task under a
   labelled parse-failure model); the `sram-asic` device (a generic SRAM-heavy inference chip, **illustrative**, Python only);
+  the `t4` and `l4` small-GPU presets (NVIDIA datasheet peaks, dense; idle and dynamic power **illustrative**; Python only; brief INV-07, `tests/test_small_gpu_presets.py`, which also pins `a100-40g`);
   and `examples/agentic.py`, the sweep. See the section "Agent sessions" below. With every new option off, every earlier
   number is bit-identical (`tests/test_bit_identical_inv02.py`).
 * A JavaScript port (`web/sim_engine.js`) that runs live in
