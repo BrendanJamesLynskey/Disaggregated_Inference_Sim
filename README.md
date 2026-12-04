@@ -434,7 +434,7 @@ Two simulator changes, both opt-in and neutral at their defaults: a two-level (S
 expert parallelism (before, `CostModel` refused it; each pipeline slot's bytes are split between the stage's SRAM and DRAM, the same way as
 without parallelism), and `Accelerator.sram_holds_kv` (default True) set False keeps the KV in the DRAM tier only (the SRAM then holds weights
 only, and the KV capacity counts the DRAM only). With both off every earlier number is **bit-identical**: `tests/test_bit_identical_inv08.py`
-reruns the digests of `tests/fixtures/inv02_golden.json` (15 configurations, computed before agent sessions existed) and four two-tier and
+reruns the digests of `tests/fixtures/inv02_golden.json` (14 configurations, computed before agent sessions existed) and four two-tier and
 parallel configurations whose digests (`tests/fixtures/inv08_golden.json`) were computed on commit cd00617, before this change. One
 refusal was lifted on purpose: `test_two_tier_memory_is_not_modelled_with_ced` replaces the test that expected a ValueError for two-tier
 memory with parallelism.
