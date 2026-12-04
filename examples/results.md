@@ -1342,3 +1342,22 @@ Each point is one offered load (0.01, 0.03, 0.1, 0.3, 1 sessions per second); to
 
 Concurrent sessions: the Pareto points above carry each run's mean concurrent sessions (`concurrent_sessions` in the JSON).
 
+
+
+## 30. Lever screening and idle-power gating (`examples/screening.py` -> `examples/screening.json`; hand-written, not rendered by `results.py`)
+
+Brief INV-06 (2026-12-04), rung R4 (simulation; nothing measured on hardware), seed 1, 2,124 runs: the runs of section 29's setup (0.1 sessions per
+second, 16 `agent` and 24 `agent-measured` sessions per run) for the 20 lever configurations plus idle gating (0.5 of static power saved while a
+device is not stepping: an assumption) on 12 cells, then each lever of 13 re-run with one input moved at a time. The ranking, the routing of each lever
+to the rung that can verify it best, and the sensitivity tables are in the Inference Architecture Lab's `results/investigation/inv06_screening.md`.
+Reading, with each figure's method (median over the 12 cells at the reference point, gain against the same scenario's baseline):
+
+1. **Against the bare baseline, prefix caching and the tool-wait KV policies are the same saving; stacked, the KV policy adds little.** Prefix caching
+   alone: energy per task -55%, cost per successful task -46%; adaptive KV policy alone -64% and -52%; adding the adaptive policy to a prefix cache
+   lowers energy per task by 6% (median over the cells; from 4% worse to 51% better) and cost by 1%. *Caveat: the baseline frees the KV at every wait with no cache, so it
+   re-computes whole contexts, and several cells are saturated at 0.1 sessions/s.*
+2. **Idle gating pays where static power is a large share of a task's energy.** With 50% of static power saved while a device is not stepping, energy
+   per task falls by about 1% (H100, B200) and 5% to 12% (`sram-asic`) at the reference point, and by up to 31% on `sram-asic` when tool waits are
+   four times longer; latency and cost are unchanged. It is never worse than the baseline in any range tested. *Caveat: the saving fraction is an assumption.*
+3. **Swapping KV to host memory loses on the SRAM ASIC.** Task latency p50 gain is +4% to -18% there (negative: worse) against +21% to +63% on H100 and B200,
+   and halving the host-link bandwidth makes it worse still; this is a negative result and stays in the table.

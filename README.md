@@ -389,6 +389,26 @@ Section 28 (the device presets) is always rerun. Section 29 (agent sessions) is 
 
 ---
 
+## Lever screening and idle-power gating (brief INV-06)
+
+`examples/screening.py` screens every lever of the agent sweep (prefix caching, the tool-wait KV policies keep, swap and adaptive,
+chunked prefill, speculative decoding, FP8 and INT4 KV, the LM-head skip, disaggregation, structured output, offered load) on the 12
+cells of Llama-3-8B and 70B, H100, B200 and `sram-asic`, `agent` and `agent-measured`: 2,124 runs, one-at-a-time and stacked at the
+reference point, then each lever re-run with one uncertain input moved at a time (static power x0.5 and x2, tool waits x0.25 and x4,
+shared prefix 1,000 and 32,000 tokens, sub-agent fan-out none and doubled, offered load 0.03 and 0.3 sessions/s, host-link bandwidth
+x0.5 and x2, speculative acceptance 0.5 and 0.9; the parse-failure probability 0.01 and 0.2 is a re-scoring of the same runs).
+It is a screen, not a full factorial: interactions between two moved inputs are not measured. The output is `examples/screening.json`;
+`--rank-out DIR` writes the ranking and routing table (`inv06_screening.md` and `.json`, kept in the Inference Architecture Lab's
+`results/investigation/`).
+
+New opt-in option `SimConfig.idle_gate_saving` / `--idle-gate-saving F` (default 0.0): the fraction of a device's static power (`idle_w`)
+saved while it is not executing a step, which is what clock enables and power gating through tool waits would do. It changes the
+static-energy accounting only (timing, latency and tokens/s are untouched); wake-up latency and gating entry thresholds are not
+modelled. The saving is a parameter of a hardware design with **no source: an assumption** (0.5 in the sweep, 0.25 to 0.75 in its
+range). With it off every earlier number is **bit-identical** (`tests/test_bit_identical_inv06.py` reruns the digests of
+`tests/fixtures/inv02_golden.json`, computed before agent sessions existed, on 15 configurations, and checks the saving against its
+closed form when on). `tests/test_screening.py` checks the screening knobs are neutral at their neutral values.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

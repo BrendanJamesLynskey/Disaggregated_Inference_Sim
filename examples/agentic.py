@@ -50,7 +50,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from disagg_sim.agent_metrics import P_PARSE, MAX_RETRIES, summarise_tasks, task_table  # noqa: E402
-from disagg_sim.hardware import DEVICE_PRESETS, LLAMA3_8B, LLAMA3_70B, SRAM_ASIC  # noqa: E402
+from disagg_sim.hardware import DEVICE_PRESETS, LINKS, LLAMA3_8B, LLAMA3_70B, SRAM_ASIC  # noqa: E402
 from disagg_sim.metrics import summarise  # noqa: E402
 from disagg_sim.sim import SimConfig, simulate  # noqa: E402
 from disagg_sim.speculative import Speculative  # noqa: E402
@@ -144,6 +144,32 @@ def shifted_tasks(preset: str, shared: int | None) -> list[dict]:
     return out
 
 
+def fanned_tasks(tasks: list[dict], fanout: float) -> list[dict]:
+    """The trace's sub-agent fan-out scaled: 0 drops every sub-agent task, 2 doubles them (each child is copied under a new task
+    id, with the same parent and fork step), 1 is the trace (brief INV-06; nothing changes when the job has no ``fanout``)."""
+    if fanout == 1.0:
+        return tasks
+    kids = [t for t in tasks if t.get("parent") is not None]
+    out = [t for t in tasks if t.get("parent") is None]
+    top = max(t["task"] for t in tasks) + 1
+    for k in range(int(fanout)):
+        out += [t if k == 0 else dict(t, task=t["task"] + k * top) for t in kids]
+    return out
+
+
+def screening_cfg(cfg: SimConfig, job: dict) -> SimConfig:
+    """Brief INV-06's optional knobs; a job without them is untouched (so every earlier job id and result stands)."""
+    if "idle_scale" in job:                                  # static power of the preset x this factor
+        cfg = replace(cfg, device=replace(cfg.device, idle_w=cfg.device.idle_w * job["idle_scale"]))
+    if "idle_gate" in job:                                   # fraction of static power saved while a device is not stepping
+        cfg = replace(cfg, idle_gate_saving=job["idle_gate"])
+    if "host_bw_scale" in job:                               # the swap path's bandwidth x this factor (PCIe Gen5 x16 = 1.0)
+        cfg = replace(cfg, host_link=replace(cfg.host_link, bandwidth=cfg.host_link.bandwidth * job["host_bw_scale"]))
+    if "alpha" in job and cfg.speculative is not None:
+        cfg = replace(cfg, speculative=replace(cfg.speculative, alpha=job["alpha"]))
+    return cfg
+
+
 def measure(job: dict) -> dict:
     """One simulation and every number recorded for it."""
     t0 = time.perf_counter()
@@ -153,8 +179,10 @@ def measure(job: dict) -> dict:
     cfg = make_cfg(model, system, lever, preset)
     if job.get("wait_scale", 1.0) != 1.0:
         cfg = replace(cfg, tool_wait_estimate=cfg.tool_wait_estimate * job["wait_scale"])
+    cfg = screening_cfg(cfg, job)
     n = job.get("n", N_SESSIONS[preset])
-    reqs = w.generate(job["rate"], n, seed=SEED, tasks=shifted_tasks(preset, job.get("shared")))
+    reqs = w.generate(job["rate"], n, seed=SEED, tasks=fanned_tasks(shifted_tasks(preset, job.get("shared")),
+                                                                    job.get("fanout", 1.0)))
     key = {k: job[k] for k in ("model", "system", "lever", "preset", "rate")}
     try:
         res = simulate(cfg, reqs)
@@ -193,6 +221,8 @@ def measure(job: dict) -> dict:
            "scheduler": {k: sched[k] for k in ("preemptions", "recompute_tokens", "computed_prefill_tokens",
                                                "prefix_cache", "tool_wait_kv", "speculative", "swap") if k in sched},
            "seconds": time.perf_counter() - t0}
+    if job.get("p_axis"):                                # brief INV-06: the parse-failure probability is an assumption: sweep it
+        out["tasks_p"] = {str(p): summarise_tasks(res, p_parse=p, **kw) for p in job["p_axis"]}
     return out
 
 
