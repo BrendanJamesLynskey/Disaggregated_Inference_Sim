@@ -1,0 +1,16 @@
+{
+ "ced_decode": "223e33e148f83d9fde020d35d5713fed6768e6008ebf1526e7f02772fd28204d",
+ "chunked_paged_prefix": "ab1e07c0c21ef3a43a55cce70f8738c9ac60cbbcf3ccb24b596c7ea12bb84a45",
+ "colocated_8b": "1619b6c114468511fadc864ed9b3e468cd0c5044e3b53747c50bc0f6790abece",
+ "colocated_power_cap_dvfs": "6f80f122f4df5d6defb468dc1e6bd32a69a48d5e71300acecb82de8a75961d3f",
+ "disagg_70b_default": "66b8d11d8736de1e438523c0e6790036770a926a3820bb8136cf21de17eb74df",
+ "disagg_fast": "66b8d11d8736de1e438523c0e6790036770a926a3820bb8136cf21de17eb74df",
+ "disagg_hetero_compress": "409807c030cbf8a35bd41d2cbc125822c336312a70466a2de4dfad402d5ba589",
+ "disagg_levers_prefix": "c754e51029b7392e2c484d75ab695ddc2dcad8f0ec6fad21f742a28c2e9b03f8",
+ "moe_ep": "9205688bfad3d8c777421b0dd745828c75d15f65560b655d03bc0baa195fc410",
+ "paged_swap_opt13b": "0217ea402b53019d24afea0508c277942f4db1fa1dcbf2b46eba2ccb3bc40ace",
+ "quantised_tp4": "db4118405131916de20e8388af19950ec231f332f04c4fa7b36fd131916b42b6",
+ "speculative_mtp": "594b04b236f2664a0d46398d0adb896086c76ed68315059ef6ccc0214a26c46e",
+ "workload_chat_preset": "87ca7df5fdc0c9f14fe0636c6cdd8d31af4e843f5927bf98fc7606045f5de356",
+ "workload_coding_agent_preset": "d6a80c1f4a479eb09b2570f88398e064f7e91edaa31caf0383b61f04eb5507cc"
+}
