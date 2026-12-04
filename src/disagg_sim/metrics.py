@@ -209,6 +209,13 @@ def parallel_report(res: SimResult) -> dict:
         r["busy_s"], r["comm_s"], r["comm_J"] = r["busy_s"] + i.busy, r["comm_s"] + i.comm_time, r["comm_J"] + i.comm_j
     for r in out.values():
         r["comm_frac"] = r["comm_s"] / r["busy_s"] if r["busy_s"] else 0.0
+    for i in res.instances:            # brief INV-10: per-stage utilisation, only when pipeline overlap is on
+        p = cfg.parallel_for(i.role)
+        if p is not None and p.overlap:
+            r = out[i.role]
+            r["pp_microbatches"] = p.pp_microbatches
+            r["stage_busy_s"] = r.get("stage_busy_s", 0.0) + i.stage_busy
+            r["stage_busy_frac"] = r["stage_busy_s"] / (r["busy_s"] * p.pp) if r["busy_s"] else 0.0
     return out
 
 
@@ -227,6 +234,9 @@ def static_energy_j(res: SimResult, inst) -> float:
     s = res.cfg.idle_gate_saving
     if not s:
         return inst.cost.idle_w * res.horizon
+    if inst.stage_busy:        # brief INV-10: gate each pipeline stage on its own idle time (stage bubbles included)
+        pp = res.cfg.parallel_for(inst.role).pp
+        return inst.cost.idle_w * (res.horizon - s * max(0.0, res.horizon - inst.stage_busy / pp))
     return inst.cost.idle_w * (res.horizon - s * max(0.0, res.horizon - inst.busy))
 
 

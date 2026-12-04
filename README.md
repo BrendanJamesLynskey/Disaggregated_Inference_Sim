@@ -448,6 +448,33 @@ from a probe run by the utilisation law, not a simulated saturation, and the lat
 (5) The chip price per hour is a stated rule on an assumed die area and DRAM cost, and decides the ranking of the generic chip against the
 GPUs: see the sensitivity table.
 
+## Pipeline overlap across stages (brief INV-10, opt-in)
+
+`Parallel.pp_microbatches` (CLI `--pp-microbatches M`, default 1 = off) splits each step's sequences into M independent micro-batches that
+cycle through the `pp` pipeline stages in steady state, so up to min(M, pp) stages work at once. Per micro-batch each stage takes its roofline
+time on its `tp` chips (layers' weights re-read per micro-batch; the first stage also reads the embedding rows, the last the LM head and its
+FLOPs: the stage imbalance), plus its scale-up traffic and one activation hop (tokens per micro-batch x hidden x 2 bytes over the scale-up
+link, none after the last stage). A micro-batch's trip is L = the sum of stage times; the busiest stage works M x its time; the step takes the
+larger of the two (no drain between steps) plus the step overhead. Energy counts the work done; the stage-seconds busy are kept per instance
+(`stage_busy`, `parallel_report` gives `stage_busy_frac`), and with `idle_gate_saving` each stage is gated on its own idle time. Simplifications
+(ASSUMPTIONS, also in `CostModel._parallel_overlap`): equal micro-batches; MoE experts touched counted over the whole step; the two-tier SRAM
+split keeps the whole step's fractions; no activation buffers reserved in memory; steady state (the first step after an idle gap pays the same
+period, which is conservative); speculative decoding still refused with pipeline parallelism. Sources for the idea, checked against their
+abstracts: GPipe (arXiv:1811.06965, batch splitting), Megatron-LM (arXiv:2104.04473, interleaved pipeline schedule), vLLM docs (pipeline
+parallelism exists as `pipeline_parallel_size`); the formula is this simulator's own.
+
+With the option off (every earlier configuration, and `pp_microbatches=1` spelled out) every number is **bit-identical**:
+`tests/test_bit_identical_inv10.py` compares five pipeline-parallel runs (plain and two-tier devices, a mixture-of-experts model, an explicit
+`microbatches`) with digests in `tests/fixtures/inv10_golden.json` computed on commit 50e3d37, before this change; the INV-02 (14 cases) and
+INV-08 (4 cases) fixtures still pass; four INV-08 capacity probes re-run on the new code reproduce the cached records field for field.
+`tests/test_pp_overlap_inv10.py` (13 tests): a hand-computed step time at three points and with a link, the ideal-pipeline bound (balanced
+stages, free link, compute-bound, M = 64: within 1%), fill and drain (small batches gain less), stage imbalance, energy and stage-busy
+accounting, memory (KV capacity unchanged, never over-committed).
+
+`examples/pipeline_overlap.py` re-runs INV-08's capacity probes of every pipelined placement (the cheapest configuration of each per cell)
+with M in {2, 4, pp} (67 runs, `examples/pipeline_overlap.json`, cache and log beside it) and scores them with INV-08's rules. Results and
+what they mean: `examples/results.md` section 32 and the Inference Architecture Lab's `results/investigation/inv10_pipeline_overlap.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

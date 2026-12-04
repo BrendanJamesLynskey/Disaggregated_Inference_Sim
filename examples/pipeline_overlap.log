@@ -1,0 +1,22 @@
+13:36:48 49 jobs, 0 cached, 49 to run
+13:37:15 4 done (27 s)
+13:37:36 8 done (48 s)
+13:37:49 12 done (61 s)
+13:38:08 16 done (80 s)
+13:38:26 20 done (99 s)
+13:38:40 24 done (113 s)
+13:38:50 28 done (122 s)
+13:39:09 32 done (141 s)
+13:39:37 36 done (169 s)
+13:40:04 40 done (196 s)
+13:40:17 44 done (209 s)
+13:40:28 48 done (220 s)
+13:40:34 49 done (226 s)
+13:40:34 18 jobs, 0 cached, 18 to run
+13:40:41 53 done (7 s)
+13:40:46 57 done (12 s)
+13:40:49 61 done (15 s)
+13:40:55 65 done (21 s)
+13:40:57 67 done (23 s)
+13:40:57 wrote pipeline_overlap.json
+13:41:47 wrote pipeline_overlap.json

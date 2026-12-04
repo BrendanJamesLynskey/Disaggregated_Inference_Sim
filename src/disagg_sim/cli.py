@@ -121,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--pp", type=int, help="pipeline stages")
     g.add_argument("--ep", type=int, help="expert parallelism, 1 or tp (MoE models)")
     g.add_argument("--microbatches", type=int, help="pipeline micro-batches per step (default pp)")
+    g.add_argument("--pp-microbatches", type=int, help="brief INV-10: micro-batches of sequences cycling through the pipeline "
+                   "stages in steady state (default 1 = off; above 1 replaces --microbatches' per-step GPipe schedule)")
     g.add_argument("--expert-imbalance", type=float, help="busiest GPU's expert load over the mean (default 1)")
     g.add_argument("--scale-up-link", choices=LINKS, help="link inside an instance (default: the device's NVLink)")
     for pool in ("prefill", "decode"):
@@ -151,10 +153,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parallel_from_args(a, tp, pp):
-    if tp is None and pp is None and (a is None or (a.ep is None and a.microbatches is None)):
+    if tp is None and pp is None and (a is None or (a.ep is None and a.microbatches is None and a.pp_microbatches is None)):
         return None
     return Parallel(tp=tp or 1, pp=pp or 1, ep=(a.ep or 1) if a is not None else 1,
                     microbatches=a.microbatches if a is not None else None,
+                    pp_microbatches=(a.pp_microbatches or 1) if a is not None else 1,
                     expert_imbalance=(a.expert_imbalance or 1.0) if a is not None else 1.0,
                     link=a.scale_up_link if a is not None else None)
 
@@ -205,6 +208,7 @@ def config_from_args(a) -> SimConfig:
         t, q = getattr(a, f"{pool}_tp"), getattr(a, f"{pool}_pp")
         if t is not None or q is not None:
             pools[f"{pool}_parallel"] = Parallel(tp=t or 1, pp=q or 1, ep=a.ep or 1, microbatches=a.microbatches,
+                                                 pp_microbatches=a.pp_microbatches or 1,
                                                  expert_imbalance=a.expert_imbalance or 1.0, link=a.scale_up_link)
     spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed) if a.speculative else None
     dev, host_link = device_resolver(a)

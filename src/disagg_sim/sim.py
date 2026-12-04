@@ -159,6 +159,8 @@ class SimConfig:
         for k in ("parallel", "prefill_parallel", "decode_parallel", "speculative"):
             if getattr(self, k) is not None:
                 parts.append(f"{k}={getattr(self, k)}")
+                if getattr(getattr(self, k), "pp_microbatches", 1) > 1:
+                    parts.append(f"{k}.pp_microbatches={getattr(self, k).pp_microbatches}")
         if self.quantised:
             parts.append(f"formats w={self.weight_format} kv={self.kv_format} compute={self.compute_format}")
         if self.model.is_moe:
@@ -209,6 +211,7 @@ class Instance:
         self.power_bound_time = 0.0
         self.comm_time = 0.0        # brief 20A2: scale-up link seconds (parallelism) ...
         self.comm_j = 0.0           # ... and joules
+        self.stage_busy = 0.0       # brief INV-10: stage-seconds busy, summed over pipeline stages (pipeline overlap only)
         self.draft_time = 0.0       # speculative decoding: seconds of draft passes
         self._wake: simpy.Event | None = None
         self.proc = self.env.process(self.run())
@@ -238,6 +241,7 @@ class Instance:
         if cost.lever:
             self.comm_time += cost.comm_time
             self.comm_j += cost.comm_j
+            self.stage_busy += cost.stage_busy_s
             self.draft_time += cost.draft_time
         if cost.bound == "compute":
             self.compute_bound_time += cost.time

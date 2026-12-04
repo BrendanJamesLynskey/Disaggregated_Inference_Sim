@@ -60,7 +60,7 @@ preset: every number is then bit-identical to before. Small-GPU presets T4 and L
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import math
 from functools import cached_property
 
@@ -470,7 +470,15 @@ class Parallel:
     * ``pp``: pipeline stages, ``n_layers / pp`` layers each. A step's tokens are split into ``microbatches``
       (default pp, at most the tokens), and the stages run GPipe's schedule (arXiv:1811.06965): m + pp - 1 slots, so
       the bubble is (pp - 1) / (m + pp - 1); every micro-batch re-reads its stage's weights; one activation hop per
-      boundary. Successive steps are not overlapped across stages (no cross-step pipelining).
+      boundary. Successive steps are not overlapped across stages (no cross-step pipelining) unless
+      ``pp_microbatches`` is above 1 (brief INV-10, below).
+    * ``pp_microbatches`` (brief INV-10, default 1 = everything above, bit-identical): the step's sequences are split into
+      that many independent micro-batches that cycle through the stages in steady state (an inference-side use of GPipe's
+      batch splitting, arXiv:1811.06965, and of the interleaved schedule of Megatron-LM, arXiv:2104.04473; vLLM offers
+      pipeline parallelism as ``pipeline_parallel_size``, docs.vllm.ai parallelism and scaling; none of the three
+      sources gives this simulator's step-time formula, which is its own simplification). Step time is the larger of one micro-batch's trip through every stage and the busiest stage's work for all
+      the micro-batches (no drain between steps). Stages differ: the first reads its embedding rows, the last the LM head.
+      Energy and idle gating are counted per stage (``LeverStepCost.stage_busy_s``). See ``CostModel._parallel_overlap``.
     * ``ep``: expert parallelism for an MoE model, 1 (each expert split by TP, an all-reduce after it) or ``tp``
       (whole experts per GPU): the MLP all-reduce becomes an all-to-all dispatch and combine moving
       2 tokens k d (n-1)/n activations per layer (GShard, arXiv:2006.16668), and the busiest GPU's expert work is
@@ -484,6 +492,11 @@ class Parallel:
     microbatches: int | None = None
     expert_imbalance: float = 1.0
     link: str | None = None
+    pp_microbatches: int = field(default=1, repr=False)    # repr=False: a default Parallel prints as before (brief INV-10)
+
+    @property
+    def overlap(self) -> bool:
+        return self.pp > 1 and self.pp_microbatches > 1
 
     @property
     def gpus(self) -> int:
@@ -492,8 +505,8 @@ class Parallel:
     def check(self, model: ModelSpec, n_devices: int, where: str = "") -> None:
         """Clear errors for the combinations this model does not cover."""
         at = f"{where}: " if where else ""
-        if self.tp < 1 or self.pp < 1 or (self.microbatches is not None and self.microbatches < 1):
-            raise ValueError(f"{at}tp, pp and microbatches must be at least 1")
+        if self.tp < 1 or self.pp < 1 or (self.microbatches is not None and self.microbatches < 1) or self.pp_microbatches < 1:
+            raise ValueError(f"{at}tp, pp, microbatches and pp_microbatches must be at least 1")
         if self.tp * self.pp != n_devices:
             raise ValueError(f"{at}parallel tp={self.tp} x pp={self.pp} needs {self.tp * self.pp} devices per instance "
                              f"(got {n_devices})")
@@ -540,6 +553,7 @@ class LeverStepCost(StepCost):
     comm_time: float = 0.0
     comm_j: float = 0.0
     draft_time: float = 0.0
+    stage_busy_s: float = 0.0     # brief INV-10: stage-seconds busy over all the stages (0 unless pipeline overlap is on)
     lever = True
 
 
@@ -789,7 +803,8 @@ class CostModel:
         # causal attention: QK^T and AV, each 2*d*c FLOPs at position c (diagonal included)
         flops += sum(2 * m.n_layers * m.d_model * s * (s + 1) for s in prompt_lens)
         if self.parallel is not None:
-            return self._parallel(flops, m.weight_bytes_read(tokens), tokens * m.kv_bytes_per_token, tokens)
+            return self._parallel(flops, m.weight_bytes_read(tokens), tokens * m.kv_bytes_per_token, tokens,
+                                  tokens if m.prefill_lm_head == "all" else len(prompt_lens))
         wb = m.weight_bytes_read(tokens)
         nbytes = wb + tokens * m.kv_bytes_per_token
         return self._time(flops, nbytes, wb, (tokens, wb, tokens * m.kv_bytes_per_token, len(prompt_lens)))
@@ -847,7 +862,7 @@ class CostModel:
         m = self.model
         flops = 2 * m.matmul_params * batch + 4 * m.n_layers * m.d_model * (ctx + batch)
         if self.parallel is not None:
-            return self._parallel(flops, m.weight_bytes_read(batch), (ctx + batch) * m.kv_bytes_per_token, batch)
+            return self._parallel(flops, m.weight_bytes_read(batch), (ctx + batch) * m.kv_bytes_per_token, batch, batch)
         wb = m.weight_bytes_read(batch)
         nbytes = wb + (ctx + batch) * m.kv_bytes_per_token
         return self._time(flops, nbytes, wb, (batch, wb, (ctx + batch) * m.kv_bytes_per_token, batch))
@@ -875,7 +890,8 @@ class CostModel:
             tokens += c
             kv += p0 + c
         if self.parallel is not None:
-            return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens)
+            rows = batch + sum(c if m.prefill_lm_head == "all" else (1 if last else 0) for _, c, last in chunks)
+            return self._parallel(flops, m.weight_bytes_read(tokens), kv * m.kv_bytes_per_token, tokens, rows)
         wb = m.weight_bytes_read(tokens)
         return self._time(flops, wb + kv * m.kv_bytes_per_token, wb,
                           (tokens, wb, kv * m.kv_bytes_per_token, batch + len(chunks)))
@@ -912,12 +928,15 @@ class CostModel:
     def scale_up_link(self) -> Link:
         return LINKS[self.parallel.link or self.device.scale_up]
 
-    def _parallel(self, flops: float, wbytes: float, obytes: float, tokens: int) -> StepCost:
+    def _parallel(self, flops: float, wbytes: float, obytes: float, tokens: int, head_rows: int | None = None) -> StepCost:
         """One forward pass on tp x pp GPUs (see ``Parallel``). ``wbytes`` are the weights the pass reads, ``obytes``
         everything else (KV, embedding rows already in ``wbytes``). Each of the m + pp - 1 pipeline slots is one
         micro-batch on one stage: its share of the FLOPs and bytes on tp GPUs (the roofline, DVFS and power cap of
-        those GPUs), then its scale-up traffic. Energy counts the FLOPs and bytes actually done."""
+        those GPUs), then its scale-up traffic. Energy counts the FLOPs and bytes actually done.
+        ``head_rows`` (only used with ``pp_microbatches`` above 1): the rows that reach the LM head."""
         p, m = self.parallel, self.model
+        if p.overlap:
+            return self._parallel_overlap(flops, wbytes, obytes, tokens, tokens if head_rows is None else head_rows)
         tp, pp = p.tp, p.pp
         mb = min(p.microbatches or pp, max(1, tokens))
         f_eff = flops
@@ -953,6 +972,81 @@ class CostModel:
         n = mb * pp
         return LeverStepCost(flops, mb * wbytes + obytes, time, bound, n * (ec + em), n * ec, n * em,
                              comm_time, comm_bytes * 8 * link.pj_per_bit * 1e-12, 0.0)
+
+    def _parallel_overlap(self, flops: float, wbytes: float, obytes: float, tokens: int, head_rows: int) -> StepCost:
+        """Brief INV-10: ``Parallel.pp_microbatches`` = M above 1 with ``pp`` above 1. The step's ``tokens`` are split
+        into mb = min(M, tokens) micro-batches of independent sequences that cycle through the pp stages in steady state
+        (the batch splitting of GPipe, arXiv:1811.06965, and the interleaved schedule of Megatron-LM, arXiv:2104.04473, applied
+        to decoding; the step-time formula below is this simulator's own simplification, not taken from those papers).
+
+        Per micro-batch, stage s costs t_s on its tp GPUs by the roofline (``step_time_raw``): its layers' weights (read
+        again for every micro-batch, as in the GPipe path), the KV and FLOPs of its layers for its tokens, plus on the first
+        stage the micro-batch's embedding rows and on the last the LM head (its bytes and the FLOPs of ``head_rows``): the
+        stage imbalance. Add the stage's scale-up traffic and, but for the last stage, one activation hop
+        (tokens / mb x d_model x 2 bytes over the scale-up link): T_s. A micro-batch's trip is L = sum of T_s; the busiest
+        stage works mb x max T_s per step; the step takes max(L, mb x max T_s) + overhead. Both limits are exact for a
+        closed cycle of mb micro-batches over the stages. With mb below pp the stages idle part of the time (fill and drain
+        show up as that idle); with mb at least pp the slowest stage is the bottleneck. No pipeline drain is charged between
+        consecutive steps (steady state); the first step after an idle gap pays the same, which is conservative.
+
+        Simplifications: micro-batches are equal; MoE experts touched are those of the whole step's tokens (as in the GPipe
+        path); the two-tier SRAM/DRAM split of a stage keeps the whole step's fractions; no activation buffers are reserved
+        in memory. ``stage_busy_s`` = mb x sum of T_s, the stage-seconds busy, for per-stage static energy and idle gating."""
+        p, m = self.parallel, self.model
+        tp, pp = p.tp, p.pp
+        mb = min(p.pp_microbatches, max(1, tokens))
+        head_b = m.vocab * m.d_model * m.weight_bytes
+        emb_b = tokens * m.embedding_row_bytes
+        layer_b = max(0.0, wbytes - head_b - emb_b)
+        head_f = min(flops, 2.0 * m.vocab * m.d_model * max(0, min(head_rows, tokens)))
+        f_eff = flops
+        if m.is_moe and p.ep > 1 and p.expert_imbalance != 1.0:
+            f_eff = flops + m.expert_flops(tokens) * (p.expert_imbalance - 1.0)
+        body_f = (f_eff - head_f) / (mb * pp)
+        tiered = self.tiered
+        if tiered:
+            sw = self._split(wbytes, wbytes)[0]
+            so = self._split(wbytes, wbytes + obytes)[0] - sw
+            fw = sw / wbytes if wbytes else 0.0
+            fo = so / obytes if obytes else 0.0
+        link = self.scale_up_link
+        act = tokens / mb * m.d_model * 2.0
+        layers = m.n_layers // pp
+        ct, cbytes = 0.0, 0.0
+        if tp > 1:
+            n_ar = layers if (m.is_moe and p.ep > 1) else 2 * layers
+            ct += n_ar * (2 * (tp - 1) / tp * act / link.bandwidth + 2 * (tp - 1) * link.latency)
+            cbytes += n_ar * 2 * (tp - 1) * act
+        if m.is_moe and p.ep > 1:
+            a2a = 2 * (tokens / mb) * m.top_k * m.d_model * 2.0 * (p.ep - 1) / p.ep
+            ct += layers * (a2a / link.bandwidth + 2 * (p.ep - 1) * link.latency)
+            cbytes += layers * a2a
+        hop = act / link.bandwidth + link.latency
+        total_t, max_t, ej, ecj, emj, comm_s, bounds = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, {}
+        # Three kinds of stage: the first (embedding rows), the last (LM head) and the identical ones between (pp >= 2 here).
+        for kind, count in (("first", 1), ("mid", pp - 2), ("last", 1)):
+            if count == 0:
+                continue
+            wb_s = layer_b / pp + (emb_b / mb if kind == "first" else 0.0) + (head_b if kind == "last" else 0.0)
+            ob_s = obytes / (mb * pp)
+            fl_s = body_f + (head_f / mb if kind == "last" else 0.0)
+            tiers = (wb_s * fw + ob_s * fo, wb_s * (1 - fw) + ob_s * (1 - fo)) if tiered else None
+            t, ec, em, bound = self.stage.step_time_raw(fl_s, wb_s + ob_s, tiers)
+            if f_eff != flops:
+                ec = ec * (flops / f_eff)
+            c = ct + (hop if kind != "last" else 0.0)
+            T = t + c
+            total_t += count * T
+            max_t = max(max_t, T)
+            comm_s += count * c
+            ej, ecj, emj = ej + count * mb * (ec + em), ecj + count * mb * ec, emj + count * mb * em
+            bounds[bound] = bounds.get(bound, 0.0) + count * T
+        period = max(total_t, mb * max_t)
+        bound = max(bounds, key=bounds.get)
+        comm_time = period * comm_s / total_t if total_t else 0.0
+        comm_bytes = mb * (pp * cbytes + (pp - 1) * act)
+        return LeverStepCost(flops, mb * wbytes + obytes, period + self.step_overhead, bound, ej, ecj, emj,
+                             comm_time, comm_bytes * 8 * link.pj_per_bit * 1e-12, 0.0, mb * total_t)
 
     def compress_pass(self, cost: StepCost, ops: float, nbytes: float) -> StepCost:
         """Add a KV-compression kernel after a prefill step (endpoint compression): an

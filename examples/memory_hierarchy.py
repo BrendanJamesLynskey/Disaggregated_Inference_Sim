@@ -260,7 +260,7 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
     tp, pp = tp_pp
     ep = tp if (model.is_moe and tp > 1) else 1
     par = Parallel(tp=tp, pp=pp, ep=ep, expert_imbalance=job.get("imbalance", EXPERT_IMBALANCE) if model.is_moe else 1.0,
-                   link=job.get("link"))
+                   link=job.get("link"), pp_microbatches=job.get("pp_mb", 1))     # INV-10: absent from every INV-08 job
     n_chips = tp * pp
     over = dict(agentic.LEVERS[job.get("stack", STACK)][2])
     kv = job["kv"]
@@ -321,6 +321,8 @@ def measure(job: dict) -> dict:
             "tok_s_user_p50": tp_[len(tp_) // 2] if tp_ else None, "tok_s_device": toks / (hi - lo) / devices,
             "slo_attainment": m["throughput"]["slo_attainment"], "concurrent_sessions": inprog, "tool_wait_frac": tool_frac,
             "avg_power_w": m["energy"]["avg_power_W"],
+            **({"stage_busy_frac": sum(i.stage_busy for i in res.instances) / (sum(i.busy for i in res.instances) * info["pp"])}
+               if job.get("pp_mb", 1) > 1 and info["pp"] > 1 else {}),
             "scheduler": {k: sched[k] for k in ("preemptions", "recompute_tokens", "prefix_cache", "tool_wait_kv", "swap")
                           if k in sched}, "seconds": time.perf_counter() - t0}
 
