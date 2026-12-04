@@ -428,9 +428,9 @@ def test_prefill_on_the_asic_is_compute_bound_as_on_a_gpu_and_kv_capacity_counts
     assert cm.kv_capacity_tokens == int(free // LLAMA3_8B.kv_bytes_per_token)
 
 
-def test_two_tier_memory_is_not_modelled_with_parallelism_or_ced():
-    with pytest.raises(ValueError, match="two-tier"):
-        CostModel(LLAMA3_70B, SRAM_ASIC, 4, parallel=Parallel(tp=4))
+def test_two_tier_memory_is_not_modelled_with_ced():
+    # Brief INV-08 lifted the refusal of parallelism on a two-tier device (tests/test_memory_hierarchy.py); CED stays refused.
+    CostModel(LLAMA3_70B, SRAM_ASIC, 4, parallel=Parallel(tp=4))
     from disagg_sim.hardware import LLAMA3_8B_CED
     with pytest.raises(ValueError, match="two-tier"):
         CostModel(LLAMA3_8B_CED, SRAM_ASIC, 1)

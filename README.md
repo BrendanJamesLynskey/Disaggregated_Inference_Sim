@@ -413,6 +413,41 @@ closed form when on). `tests/test_screening.py` checks the screening knobs are n
 
 Agent workloads can carry tool-call events: `agent_sessions(..., tools=toolcalls.ToolModel(...))` (or `AgentPreset.tools`) replaces each step's recorded wait by a modelled one (calls per step, call tokens, a duration per call by category) drawn from the fitted `tool_calls` block of the author's own agent sessions (`src/disagg_sim/data/inv09_tool_fit.json`; measured in `Inference_Architecture_Lab`, `results/investigation/inv09_tool_call_stats.md`). Workload-side levers (`ToolModel`): `parallel` (the wait is the longest call, LLMCompiler, arXiv:2312.04511), `jump_forward` (grammar-fixed call tokens are not decoded, SGLang, arXiv:2312.07104; they join the next step's prefill), `result_cap` / `result_ratio` (a workload change with an accuracy risk that is not modelled), `multi_share`, `partial_frac`. System-side levers (`SimConfig`, all default off): `early_dispatch` (the tool starts when its first call is complete, Conveyor, arXiv:2406.00059), `tool_host_s` (host round trip per call, an assumption), `resume_priority`, `tool_wait_hint` (the adaptive KV policy uses the step's predicted wait, InferCept arXiv:2402.01869, Autellix arXiv:2502.13965 for the idea). `toolcalls.decompose(result)` splits the critical-path latency into queueing, first prefill, model decode, tool-call decode, result prefill, tool execution and host round trip. With every option off every earlier number is bit-identical (`tests/test_toolcalls_inv09.py`, against the golden digests). `examples/tool_screen.py` is the screen (752 runs, about 30 minutes with two workers; output in `examples/tool_screen_out/`, tables in the investigation repository's `inv09_tool_calling.md`): on the best software stack the tool execution itself is 82% of task time, and the system-side tool levers together give about +4% task latency p50.
 
+## Memory-hierarchy sweep and parallelism on the two-level memory (brief INV-08)
+
+`examples/memory_hierarchy.py` asks where the weights and the KV cache of a token-in, token-out inference system for agent workloads should
+live. One generic accelerator family is built from the `sram-asic` structure and INV-05's node table (same 1,000 TFLOP/s BF16 logic die for
+every placement; on-chip SRAM of 0.25, 0.5 or 1 GiB at 40 TB/s per GiB; no DRAM, one HBM3e stack, four stacks or an LPDDR5X pool) and run
+on Llama-3-8B, Llama-3-70B and Mixtral-8x7B (8 experts, top 2, expert imbalance 1.2 assumed), on the `agent` and `agent-measured` workloads,
+with INV-06's best software stack on (prefix caching, adaptive tool-wait KV policy, chunked prefill, FP8 KV), against H100 and B200 on the
+same stack. Seven weight placements (all weights in SRAM over N chips with KV in SRAM or in attached HBM or LPDDR; SRAM as a cache over HBM
+or LPDDR; HBM only), three KV placements (as the device holds it, parked to host DRAM over PCIe Gen5, parked to a local LPDDR5X pool) and
+three SRAM sizes make 45 configurations per model and workload; chips per model come from a stated capacity rule. It is a screen, not a
+factorial: 1,259 runs (306 at the reference load, 390 over five offered loads for the Pareto chart, 403 capacity probes, 160 tool-wait
+probes), the rest of the sensitivities are exact re-scorings of the same runs. Outputs: `examples/memory_hierarchy.json` (with every
+assumption in `meta.assumptions`), `examples/memory_hierarchy_cache.jsonl`, and three PNGs (cost per successful task against model size,
+tokens/s/user against tokens/s/device, sensitivity); `memory_hierarchy_report.py` writes the JSON and `memory_hierarchy_plots.py` the PNGs
+(system Python, no simulator import). Results and caveats are in `examples/results.md` section 31 and in the Inference Architecture Lab's
+`results/investigation/inv08_memory_hierarchy.md`.
+
+Two simulator changes, both opt-in and neutral at their defaults: a two-level (SRAM plus DRAM) device can now run with tensor, pipeline and
+expert parallelism (before, `CostModel` refused it; each pipeline slot's bytes are split between the stage's SRAM and DRAM, the same way as
+without parallelism), and `Accelerator.sram_holds_kv` (default True) set False keeps the KV in the DRAM tier only (the SRAM then holds weights
+only, and the KV capacity counts the DRAM only). With both off every earlier number is **bit-identical**: `tests/test_bit_identical_inv08.py`
+reruns the digests of `tests/fixtures/inv02_golden.json` (15 configurations, computed before agent sessions existed) and four two-tier and
+parallel configurations whose digests (`tests/fixtures/inv08_golden.json`) were computed on commit cd00617, before this change. One
+refusal was lifted on purpose: `test_two_tier_memory_is_not_modelled_with_ced` replaces the test that expected a ValueError for two-tier
+memory with parallelism.
+
+Limits that decide how far to trust the chip-count and SRAM results. (1) The simulator runs one step at a time per instance: successive steps
+are not overlapped across pipeline stages, so a pipelined all-SRAM system (up to 80 stages) keeps one stage busy while the rest wait. The
+sensitivity "ideal pipeline overlap" divides busy time by the stage count: a bound, not a model. (2) The embedding table sits in the first
+stage and the LM head in the last, which can double the chips an SRAM placement needs. (3) Speculative decoding is not modelled with pipeline
+parallelism, so the primary stack omits it; it is run for the single-stage systems and reported separately. (4) Capacity is an extrapolation
+from a probe run by the utilisation law, not a simulated saturation, and the latency target is not re-checked at the extrapolated load.
+(5) The chip price per hour is a stated rule on an assumed die area and DRAM cost, and decides the ranking of the generic chip against the
+GPUs: see the sensitivity table.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

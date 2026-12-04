@@ -1,0 +1,6 @@
+{
+ "h100_tp4_70b_parallel": "fc72867669ec57fbfe4e1b2a5cc1a7cbb67ac788a8a394a4d2d59bee3d795dcc",
+ "sram_asic_70b_chunked_keep": "74b82f2b528681038e594f46612f07019c28322cc1921dba30f0a1d8ea9f8f83",
+ "sram_asic_8b_discard": "8ccdffaae3d9f19cc40095c7769b2370317997dbb12388b14bef7e644884dd2e",
+ "sram_asic_8b_prefix_adaptive": "84904e624521ba914665b9cb68b8becad83fa5da3c808593906650cb8f63b5d0"
+}

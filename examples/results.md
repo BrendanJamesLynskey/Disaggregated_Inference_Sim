@@ -1361,3 +1361,156 @@ Reading, with each figure's method (median over the 12 cells at the reference po
    four times longer; latency and cost are unchanged. It is never worse than the baseline in any range tested. *Caveat: the saving fraction is an assumption.*
 3. **Swapping KV to host memory loses on the SRAM ASIC.** Task latency p50 gain is +4% to -18% there (negative: worse) against +21% to +63% on H100 and B200,
    and halving the host-link bandwidth makes it worse still; this is a negative result and stays in the table.
+
+
+## 31. The memory hierarchy: where the weights and the KV cache live (`examples/memory_hierarchy.py` -> `examples/memory_hierarchy.json`; hand-written, not rendered by `results.py`)
+
+Brief INV-08 (2026-12-04), rung R4 (simulation; nothing measured on a chip or a GPU), seed 1, 1259 runs. The method, the device family, the capacity
+rule, the cost proxy and every assumption are in the docstring of `examples/memory_hierarchy.py` and in `meta.assumptions` of the JSON; the write-up with
+the per-decision answers is the Inference Architecture Lab's `results/investigation/inv08_memory_hierarchy.md`. A screen, not a factorial. Cost per
+successful task is capital cost (an assumed rule: relative chip cost from die area, DRAM and package, scaled so an H100 is $3.00 per hour; H100 $3 and
+B200 $5 as in section 29) over the tasks per second the devices could sustain at the latency target (90% of model calls inside the preset's TTFT and TPOT
+SLOs), plus electricity ($0.08/kWh, PUE 1.3; assumptions). The capacity is the probe's concurrent sessions scaled by the utilisation law (busy time under
+70%, KV pool under 90%, at most 30x) and Little's law: an extrapolation from one run, not a simulated saturation. Software stack for every system: prefix
+caching, adaptive tool-wait KV policy (or keep, for the KV placement "native"), chunked prefill, FP8 KV; speculative decoding is not in it (not modelled with
+pipeline parallelism) and is reported for the single-stage systems separately.
+
+Reading (each figure: method, then caveat):
+
+1. **A chip with four HBM3e stacks and no SRAM was the cheapest per successful task in five of six cells; on-chip SRAM did not pay, and a system with every
+   weight in SRAM cost 5 to 34 times the best GPU as modelled.** Method: best configuration of each placement per cell, capacity-extrapolated cost; the
+   four-stack chip is $0.0117 against $0.0184 (B200) for Llama-3-8B `agent` (-36%), $0.0658 against $0.0868 for 70B (-24%), $0.0288 against $0.0357 for
+   Mixtral (-19%); on `agent-measured` 70B -22% and Mixtral -21%, but B200 is cheaper for 8B ($0.0123 against $0.0201). All-SRAM systems on `agent`: $0.17 to $0.62
+   (8B), $2.8 to $4.2 (70B) per task. Caveat: the four-stack chip's lead comes from an assumed price rule (350 mm2 of logic for 1 PFLOP/s) and is within
+   the assumptions' range: it reverses when DRAM cost doubles (the generic chip becomes 9% to 39% dearer), and when every generic chip is priced as an H100 it wins by 11% for 8B and loses by 6% and 13% for 70B and Mixtral. The SRAM
+   figures rest on a simulator limit: successive steps are not overlapped across pipeline stages, so an 80-stage system keeps one stage busy at a time.
+2. **The sweep does not settle the SRAM placement: with an ideal pipeline (a bound, busy time divided by the stage count) SRAM systems cost 0.21x (70B,
+   `agent-measured`) and 0.31x (Mixtral, `agent-measured`) of the best GPU, and 0.97x (70B, `agent`).** Method: the same runs re-scored; the long-context
+   workload is where bandwidth, not capacity, sets the latency target: the GPU and four-stack placements meet it for 70B only up to 15 to 16 sessions, the
+   SRAM placements at 54 to 55. Caveat: a bound, not a model; the first-stage embedding rule roughly doubles the chips an SRAM placement needs at small
+   sizes; no cross-step pipelining exists in the simulator.
+3. **Where the KV is parked during a tool wait barely changes the cost.** Parking to host DRAM over PCIe Gen5 or to a local LPDDR5X pool changes cost per
+   task by a median 3% and 0.5% against keeping it in the device's memory (range -64% to +18%; 27 and 14 matched pairs). Caveat: with prefix caching and
+   the adaptive policy on, and at the probe's 15 to 55 sessions, device memory is not the limit for the GPU-like placements; the all-SRAM placements are
+   KV-limited (SRAM-resident KV costs 3.8x as much as KV in attached HBM for Llama-3-8B: $0.62 against $0.165).
+
+Cost per successful task, energy per task, tokens/s/user and tokens/s/device, best configuration of each weight placement per cell (the six tables;
+"chips per model" is the instance size from the capacity rule, the run has two instances; sessions per chip is the capacity estimate; energy per task is at that
+capacity, static power shared over it). A placement missing from a cell has no configuration that meets the latency target at 4 sessions or more, or is not
+feasible within 640 chips per instance:
+
+**Llama-3-8B, `agent`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 1 GiB, KV park-lpddr | 32 | $1.18 | 0.19 | 136 | 13 | $0.6217 | 88.3 | 229 / 1020 |
+| sram+hbm-kv 1 GiB, KV native | 24 | $1.57 | 0.67 | 143 | 54 | $0.1648 | 23.3 | 172 / 615 |
+| sram+lpddr-kv 1 GiB, KV native | 24 | $1.44 | 0.65 | 126 | 50 | $0.1658 | 23.9 | 183 / 665 |
+| sram-cache+hbm 0.25 GiB, KV native | 2 | $1.12 | 6.81 | 56 | 360 | $0.0193 | 7.3 | 294 / 1087 |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1, KV native | 2 | $0.97 | 7.12 | 56 | 374 | $0.0162 | 6.9 | 296 / 1108 |
+| hbm-4, KV native | 1 | $2.13 | 14.64 | 120 | 1131 | $0.0117 | 6.5 | 190 / 707 |
+| h100, KV native | 1 | $3.00 | 14.78 | 79 | 938 | $0.0198 | 13.3 | 237 / 868 |
+| b200, KV native | 1 | $5.00 | 16.98 | 223 | 1712 | $0.0184 | 11.1 | 136 / 530 |
+
+**Llama-3-70B, `agent`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 1 GiB, KV native | 560 | $1.18 | 0.03 | 80 | 1 | $4.2054 | 590.9 | 250 / 847 |
+| sram+hbm-kv 1 GiB, KV native | 280 | $1.57 | 0.05 | 74 | 3 | $2.9546 | 377.5 | 265 / 894 |
+| sram+lpddr-kv 1 GiB, KV native | 280 | $1.44 | 0.05 | 68 | 3 | $2.8370 | 366.6 | 270 / 936 |
+| sram-cache+hbm | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1 | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-4, KV park-lpddr | 3 | $2.13 | 4.79 | 45 | 165 | $0.0658 | 35.5 | 390 / 1357 |
+| h100, KV native | 4 | $3.00 | 1.39 | 47 | 53 | $0.3922 | 174.9 | 422 / 1884 |
+| b200, KV native | 2 | $5.00 | 7.06 | 56 | 295 | $0.0868 | 54.8 | 318 / 1106 |
+
+**Mixtral-8x7B, `agent`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 1 GiB, KV park-lpddr | 192 | $1.18 | 0.08 | 206 | 7 | $0.9576 | 136.0 | 147 / 537 |
+| sram+hbm-kv 1 GiB, KV native | 112 | $1.57 | 0.14 | 161 | 11 | $0.7394 | 96.4 | 170 / 592 |
+| sram+lpddr-kv 1 GiB, KV park-host | 112 | $1.44 | 0.14 | 150 | 11 | $0.7127 | 94.2 | 172 / 612 |
+| sram-cache+hbm 0.25 GiB, KV native | 7 | $1.12 | 2.11 | 51 | 81 | $0.0635 | 18.2 | 333 / 1074 |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1, KV native | 7 | $0.97 | 2.12 | 50 | 81 | $0.0553 | 17.1 | 338 / 1078 |
+| hbm-4, KV native | 2 | $2.13 | 7.47 | 67 | 379 | $0.0288 | 14.4 | 278 / 868 |
+| h100, KV native | 2 | $3.00 | 7.39 | 47 | 268 | $0.0517 | 28.6 | 353 / 1098 |
+| b200, KV native | 1 | $5.00 | 15.33 | 59 | 687 | $0.0357 | 20.2 | 304 / 972 |
+
+**Llama-3-8B, `agent-measured`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 0.5 GiB, KV park-lpddr | 112 | $0.88 | 0.06 | 187 | 7 | $0.5109 | 69.2 | 108 / 261 |
+| sram+hbm-kv 1 GiB, KV native | 24 | $1.57 | 1.01 | 89 | 57 | $0.0678 | 11.1 | 130 / 363 |
+| sram+lpddr-kv 1 GiB, KV park-host | 24 | $1.44 | 0.96 | 57 | 35 | $0.0893 | 14.1 | 189 / 472 |
+| sram-cache+hbm 0.25 GiB, KV native | 2 | $1.12 | 3.05 | 44 | 94 | $0.0359 | 9.4 | 388 / 620 |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1, KV park-lpddr | 2 | $0.97 | 3.19 | 42 | 96 | $0.0306 | 8.6 | 378 / 636 |
+| hbm-4, KV native | 1 | $2.13 | 6.52 | 92 | 287 | $0.0201 | 7.4 | 221 / 389 |
+| h100, KV native | 1 | $3.00 | 6.27 | 62 | 215 | $0.0377 | 16.1 | 305 / 483 |
+| b200, KV native | 1 | $5.00 | 24.38 | 67 | 679 | $0.0123 | 6.6 | 194 / 435 |
+
+**Llama-3-70B, `agent-measured`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 1 GiB, KV native | 560 | $1.18 | 0.04 | 77 | 2 | $1.4251 | 204.7 | 140 / 459 |
+| sram+hbm-kv 1 GiB, KV park-host | 280 | $1.57 | 0.08 | 61 | 3 | $1.1623 | 154.5 | 172 / 529 |
+| sram+lpddr-kv 1 GiB, KV park-host | 280 | $1.44 | 0.08 | 52 | 3 | $1.2256 | 163.9 | 194 / 613 |
+| sram-cache+hbm | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1 | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-4, KV native | 3 | $2.13 | 2.00 | 44 | 45 | $0.1219 | 41.4 | 434 / 735 |
+| h100, KV native | 4 | $3.00 | 1.52 | 39 | 34 | $0.2389 | 94.0 | 460 / 783 |
+| b200, KV native | 2 | $5.00 | 3.06 | 54 | 90 | $0.1556 | 62.4 | 367 / 607 |
+
+**Mixtral-8x7B, `agent-measured`**
+
+| Placement (best configuration) | Chips per model | $/chip-hour | Sessions per chip | tokens/s/user | tokens/s/device | Cost per successful task | Energy per task (kJ) | Task latency p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| sram-only 1 GiB, KV park-lpddr | 192 | $1.18 | 0.12 | 177 | 12 | $0.2768 | 40.9 | 81 / 257 |
+| sram+hbm-kv 1 GiB, KV native | 112 | $1.57 | 0.21 | 117 | 16 | $0.2616 | 36.3 | 103 / 316 |
+| sram+lpddr-kv 1 GiB, KV native | 112 | $1.44 | 0.22 | 102 | 14 | $0.2658 | 37.4 | 115 / 361 |
+| sram-cache+hbm 0.25 GiB, KV native | 7 | $1.12 | 1.01 | 54 | 38 | $0.0906 | 20.2 | 300 / 557 |
+| sram-cache+lpddr | no configuration meets the latency target at 4 sessions or more, or none is feasible | | | | | | | |
+| hbm-1, KV native | 7 | $0.97 | 1.01 | 54 | 37 | $0.0793 | 18.6 | 303 / 562 |
+| hbm-4, KV native | 2 | $2.13 | 3.35 | 73 | 136 | $0.0424 | 14.5 | 243 / 421 |
+| h100, KV native | 2 | $3.00 | 3.18 | 51 | 102 | $0.0814 | 31.1 | 333 / 526 |
+| b200, KV native | 1 | $5.00 | 6.67 | 62 | 258 | $0.0539 | 20.7 | 266 / 452 |
+
+
+Sensitivity of the ranking. Each cell is the cost per successful task of the cheapest generic-chip configuration over the cheapest of H100 and B200 (below 1: the
+generic chip wins), with the placement's name, then the same ratio for the best placement that has on-chip SRAM. Re-scorings are exact given the runs, except the
+tool-wait rows, which are new probe runs:
+
+| Case | llama3-8b agent | llama3-8b agent-measured | llama3-70b agent | llama3-70b agent-measured | mixtral-8x7b agent | mixtral-8x7b agent-measured |
+|---|---|---|---|---|---|---|
+| reference | 0.64 (hbm-4) / 1.05 | 1.63 (hbm-4) / 2.92 | 0.76 (hbm-4) / 32.70 | 0.78 (hbm-4) / 7.47 | 0.81 (hbm-4) / 1.78 | 0.79 (hbm-4) / 1.68 |
+| SRAM free | 0.64 (hbm-4) / 0.91 | 1.63 (hbm-4) / 2.46 | 0.76 (hbm-4) / 19.13 | 0.78 (hbm-4) / 4.53 | 0.81 (hbm-4) / 1.54 | 0.79 (hbm-4) / 1.46 |
+| SRAM cost x0.5 | 0.64 (hbm-4) / 0.98 | 1.63 (hbm-4) / 2.73 | 0.76 (hbm-4) / 25.92 | 0.78 (hbm-4) / 6.05 | 0.81 (hbm-4) / 1.66 | 0.79 (hbm-4) / 1.57 |
+| SRAM cost x2 | 0.64 (hbm-4) / 1.19 | 1.63 (hbm-4) / 3.31 | 0.76 (hbm-4) / 46.27 | 0.78 (hbm-4) / 10.31 | 0.81 (hbm-4) / 2.02 | 0.79 (hbm-4) / 1.90 |
+| SRAM cost x4 | 0.64 (hbm-4) / 1.47 | 1.63 (hbm-4) / 4.09 | 0.76 (hbm-4) / 72.96 | 0.78 (hbm-4) / 16.00 | 0.81 (hbm-4) / 2.49 | 0.79 (hbm-4) / 2.35 |
+| static power x0.25 | 0.64 (hbm-4) / 1.05 | 1.63 (hbm-4) / 2.92 | 0.76 (hbm-4) / 32.68 | 0.78 (hbm-4) / 7.46 | 0.81 (hbm-4) / 1.78 | 0.79 (hbm-4) / 1.68 |
+| static power x4 | 0.64 (hbm-4) / 1.05 | 1.63 (hbm-4) / 2.92 | 0.76 (hbm-4) / 32.77 | 0.78 (hbm-4) / 7.48 | 0.81 (hbm-4) / 1.78 | 0.79 (hbm-4) / 1.68 |
+| 5 nm cost and area | 0.63 (hbm-4) / 1.05 | 1.62 (hbm-4) / 2.93 | 0.75 (hbm-4) / 33.70 | 0.78 (hbm-4) / 7.68 | 0.80 (hbm-4) / 1.79 | 0.78 (hbm-4) / 1.69 |
+| logic area x2 (700 mm2) | 0.77 (hbm-4) / 1.47 | 1.97 (hbm-4) / 4.09 | 0.92 (hbm-4) / 42.94 | 0.95 (hbm-4) / 9.61 | 0.98 (hbm-4) / 2.49 | 0.95 (hbm-4) / 2.36 |
+| DRAM cost x2 | 1.09 (hbm-4) / 1.41 | 2.80 (hbm-4) / 3.93 | 1.30 (hbm-4) / 38.55 | 1.35 (hbm-4) / 9.16 | 1.39 (hbm-4) / 2.39 | 1.35 (hbm-4) / 2.26 |
+| generic chips priced as an H100 ($3.00/h) | 0.89 (hbm-4) / 2.80 | 2.29 (hbm-4) / 7.55 | 1.06 (hbm-4) / 65.00 | 1.10 (hbm-4) / 14.25 | 1.13 (hbm-4) / 4.74 | 1.10 (hbm-4) / 4.49 |
+| electricity $0.15/kWh | 0.64 (hbm-4) / 1.04 | 1.62 (hbm-4) / 2.90 | 0.76 (hbm-4) / 32.29 | 0.78 (hbm-4) / 7.42 | 0.81 (hbm-4) / 1.77 | 0.79 (hbm-4) / 1.67 |
+| busy limit 50% | 0.62 (hbm-4) / 1.05 | 1.63 (hbm-4) / 2.93 | 0.76 (hbm-4) / 32.84 | 0.78 (hbm-4) / 7.49 | 0.81 (hbm-4) / 1.79 | 0.79 (hbm-4) / 1.68 |
+| busy limit 90% | 0.82 (hbm-4) / 1.23 | 1.43 (hbm-4) / 2.86 | 0.77 (hbm-4) / 27.75 | 0.80 (hbm-4) / 7.45 | 0.81 (hbm-4) / 1.71 | 0.79 (hbm-4) / 1.72 |
+| ideal pipeline overlap (bound) | 0.64 (hbm-4) / 1.05 | 1.46 (sram+hbm-kv) / 1.46 | 0.76 (hbm-4) / 0.97 | 0.21 (sram+lpddr-kv) / 0.21 | 0.81 (hbm-4) / 1.25 | 0.31 (sram+hbm-kv) / 0.31 |
+| tool waits x0.25 | 0.71 (hbm-4) / 1.20 | n/a | 29.09 (sram+lpddr-kv) / 29.09 | n/a | 0.77 (hbm-4) / 1.70 | n/a |
+| tool waits x4 | 0.67 (hbm-4) / 0.80 | n/a | 0.69 (hbm-4) / 30.66 | n/a | 0.83 (hbm-4) / 1.67 | n/a |
+
+Area and cost proxy (7 and 5 nm): 1 GiB of SRAM is 814 mm2 including a 350 mm2 logic allowance at 7 nm, 606 mm2 at 5 nm; relative cost and price per hour for every
+placement are in the JSON (`area_cost`); the H100 reference is 814 mm2 and 80 GB of HBM3, set to $3.00 per hour. All of it is an assumption with no source;
+INV-05's node table gives energies only, and has no 5 nm SRAM energy (the 7 nm value is used at both nodes).
+
+Not done: the chip-to-chip link and host-link bandwidth were not varied (NVLink 5 preset, PCIe Gen5 x16); the Mixtral expert imbalance (1.2) was not
+varied; weight formats other than BF16 were not run; one seed per point; no run longer than 60 sessions; SRAM sizes below 1 GiB do not fit 70B in under 640 chips.

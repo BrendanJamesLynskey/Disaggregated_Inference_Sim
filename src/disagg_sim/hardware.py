@@ -316,6 +316,9 @@ class Accelerator:
     sram_bytes: float = 0.0
     sram_bw: float = 0.0       # bytes/s
     sram_pj_per_byte: float = 0.0
+    # Brief INV-08: True (every preset): the SRAM left after the weights holds the hottest KV (``CostModel._split``). False:
+    # the KV lives only in the DRAM tier; the SRAM holds weights and nothing else.
+    sram_holds_kv: bool = True
     # Brief INV-07: a fitted device model (fitted.FittedDevice) replaces the two constant efficiencies above with curves
     # measured on a GPU. None (every preset): unchanged. See ``CostModel._fit_tc_tm``.
     fit: object = None
@@ -569,9 +572,8 @@ class CostModel:
     draft_resident_bytes: float = 0.0
 
     def __post_init__(self):
-        if self.device.sram_bytes and (self.parallel is not None or self.model.is_ced):
-            raise ValueError(f"{self.device.name}: the two-tier SRAM/DRAM memory is modelled without parallelism and "
-                             f"without CED (an instance of n devices is one bigger device)")
+        if self.device.sram_bytes and self.model.is_ced:
+            raise ValueError(f"{self.device.name}: the two-tier SRAM/DRAM memory is modelled without CED")
         if self.device.fit is not None and (self.device.sram_bytes or self.parallel is not None):
             raise ValueError(f"{self.device.name}: a fitted device model covers a single device without parallelism and "
                              f"without the two-tier SRAM memory")
@@ -625,7 +627,9 @@ class CostModel:
         cap = self.device.sram_bytes * self.n_devices
         total_w = self.resident_weight_bytes
         w_res = min(total_w, cap)
-        from_sram = wbytes * (w_res / total_w) + min(nbytes - wbytes, cap - w_res)
+        from_sram = wbytes * (w_res / total_w)
+        if self.device.sram_holds_kv:
+            from_sram += min(nbytes - wbytes, cap - w_res)
         return from_sram, nbytes - from_sram
 
     @cached_property
@@ -677,7 +681,13 @@ class CostModel:
             if w / tp > room:
                 raise ValueError(f"{m.name} does not fit: {w / tp / 1e9:.1f} GB of weights per GPU in stage {s} of "
                                  f"{tp} x {pp} {self.device.name} ({room / 1e9:.1f} GB usable)")
-            c = int((room * tp - w) // unit)
+            if self.device.sram_bytes and not self.device.sram_holds_kv:      # brief INV-08: KV only in the DRAM tier
+                free = (self.device.mem_capacity - self.device.sram_bytes) * self.mem_util * tp - max(0.0, w - self.device.sram_bytes * tp)
+                if free <= 0:
+                    raise ValueError(f"{m.name}: no DRAM room for KV beside the weights in stage {s} of {tp} x {pp} {self.device.name}")
+                c = int(free // unit)
+            else:
+                c = int((room * tp - w) // unit)
             cap = c if cap is None or c < cap else cap
         return cap
 
@@ -913,7 +923,12 @@ class CostModel:
         f_eff = flops
         if m.is_moe and p.ep > 1 and p.expert_imbalance != 1.0:
             f_eff = flops + m.expert_flops(tokens) * (p.expert_imbalance - 1.0)
-        t, ec, em, bound = self.stage.step_time_raw(f_eff / (mb * pp), wbytes / pp + obytes / (mb * pp))
+        tiers = None
+        if self.tiered:        # brief INV-08: each slot's bytes split between the SRAM and the DRAM of the stage's tp chips
+            sw = self._split(wbytes, wbytes)[0]
+            so = self._split(wbytes, wbytes + obytes)[0] - sw
+            tiers = (sw / pp + so / (mb * pp), (wbytes - sw) / pp + (obytes - so) / (mb * pp))
+        t, ec, em, bound = self.stage.step_time_raw(f_eff / (mb * pp), wbytes / pp + obytes / (mb * pp), tiers)
         if f_eff != flops:
             ec = ec * (flops / f_eff)                 # the busiest GPU sets the time; energy is the work done
         link = self.scale_up_link
