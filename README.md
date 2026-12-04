@@ -524,7 +524,7 @@ Inference Architecture Lab's `results/investigation/inv15_speed_vs_capacity.md`.
 (576 cached values a token a layer, from the DeepSeek-V3 config), a sliding-window hybrid (Gemma 3's one global layer in six with 1,024-token windows, 0.19 of dense on the `agent`
 trace, an ASSUMPTION because a capped layer is not a multiple of context). Two models were added to `MODELS`: `mixtral-8x22b` (config.json: 141B parameters, 39B active) and
 `deepseek-v3-shape` (an approximation, stated in the source). `examples/model_churn.py` re-runs INV-15's cells (3 x 3, the same axes) per shape, the three measured presets, INV-08's
-placement winner check, a KV-multiplier ladder down to 1/16 of dense GQA at the cell nearest a crossover, and a second seed of INV-15's 70B map (1,444 runs in all, 778 new, two
+placement winner check, a KV-multiplier ladder down to 1/16 of dense GQA at the cell nearest a crossover, and a second seed of INV-15's 70B map (869 new runs on top of INV-15's 666, two
 workers, `nice`, 8 GiB cap); `--report` writes `examples/model_churn.json`. With the option off every earlier number is bit-identical: `tests/test_model_churn_inv16.py` re-checks
 the 14 INV-02 and 4 INV-08 golden digests, the SHA-256 of the two earlier trace files, and that INV-15's cached jobs keep their identity. Results: `examples/results.md` section 36
 and the Inference Architecture Lab's `results/investigation/inv16_model_churn.md`.

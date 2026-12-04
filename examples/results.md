@@ -1571,7 +1571,7 @@ Caveats: the reasoning-heavy shapes and the tool-share axis are constructed (out
 
 ## 36. Model churn: a smaller KV per token, or a mixture of experts (`examples/model_churn.py` -> `examples/model_churn.json`; hand-written, not rendered by `results.py`)
 
-Brief INV-16 (2026-12-04), rung R4 (simulation; nothing measured on a chip, a board or a GPU). New opt-in `ModelSpec.kv_scale` (1.0 = off, bit-identical: `tests/test_model_churn_inv16.py`). Five shapes: dense GQA (Llama-3-70B, 327,680 B a token at BF16), latent attention on the 70B body (92,160 B, 0.28x; DeepSeek-V3 config, 576 values a token a layer), a sliding-window hybrid on the 70B body (about 62,000 B, 0.19x, an ASSUMPTION averaged over the `agent` trace; Gemma 3 config), Mixtral-8x22B (229,376 B, 39B active) and a DeepSeek-V3 shape (70,272 B, 37B active; approximated). 778 new runs on top of INV-15's cache, seed 1 (and seed 2 for the second-seed check).
+Brief INV-16 (2026-12-04), rung R4 (simulation; nothing measured on a chip, a board or a GPU). New opt-in `ModelSpec.kv_scale` (1.0 = off, bit-identical: `tests/test_model_churn_inv16.py`). Five shapes: dense GQA (Llama-3-70B, 327,680 B a token at BF16), latent attention on the 70B body (92,160 B, 0.28x; DeepSeek-V3 config, 576 values a token a layer), a sliding-window hybrid on the 70B body (about 62,000 B, 0.19x, an ASSUMPTION averaged over the `agent` trace; Gemma 3 config), Mixtral-8x22B (229,376 B, 39B active) and a DeepSeek-V3 shape (70,272 B, 37B active; approximated). 869 new runs on top of INV-15's cache, seed 1 (and seed 2 for the second-seed check).
 
 Reading (each figure: method, then caveat):
 
