@@ -263,7 +263,9 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
     tp, pp = tp_pp
     ep = tp if (model.is_moe and tp > 1) else 1
     par = Parallel(tp=tp, pp=pp, ep=ep, expert_imbalance=job.get("imbalance", EXPERT_IMBALANCE) if model.is_moe else 1.0,
-                   link=job.get("link"), pp_microbatches=job.get("pp_mb", 1))     # INV-10: absent from every INV-08 job
+                   link=job.get("link"), pp_microbatches=job.get("pp_mb", 1),     # INV-10: absent from every INV-08 job
+                   **({"pipeline": job["pipeline"], "pipeline_mb_rows": job.get("mb_rows", 0),
+                       "pipeline_launch_s": job.get("launch_s", 0.0)} if "pipeline" in job else {}))   # INV-18: absent from every earlier job
     n_chips = tp * pp
     over = dict(agentic.LEVERS[job.get("stack", STACK)][2])
     kv = job["kv"]
@@ -279,6 +281,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
                     max_num_batched_tokens=8192, ttft_slo=w.ttft_slo, tpot_slo=w.tpot_slo, sample_dt=SAMPLE_DT,
                     tool_wait_estimate=mean_wait(preset) * job.get("wait_scale", 1.0), host_link=host, parallel=par)
     cfg = replace(cfg, **over)
+    if "max_batch" in job:                              # INV-18: the running-row limit of an instance (default 256)
+        cfg = replace(cfg, max_decode_batch=job["max_batch"])
     return cfg, dict(tp=tp, pp=pp, ep=ep, chips_per_instance=n_chips, sram_gib=sram, node=job.get("node", 7))
 
 

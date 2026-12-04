@@ -528,6 +528,24 @@ placement winner check, a KV-multiplier ladder down to 1/16 of dense GQA at the 
 workers, `nice`, 8 GiB cap); `--report` writes `examples/model_churn.json`. With the option off every earlier number is bit-identical: `tests/test_model_churn_inv16.py` re-checks
 the 14 INV-02 and 4 INV-08 golden digests, the SHA-256 of the two earlier trace files, and that INV-15's cached jobs keep their identity. Results: `examples/results.md` section 36
 and the Inference Architecture Lab's `results/investigation/inv16_model_churn.md`.
+## Per-stage pipeline: does stage fill hold? (brief INV-18, opt-in)
+
+`Parallel.pipeline = "stages"` (CLI `--pipeline stages`; fields `pipeline_mb_rows`, `pipeline_launch_s`; `pp_microbatches` is how many micro-batches the running rows are split into, default pp) makes every pipeline stage its own server
+(`sim.StagedInstance`, `CostModel._parallel_stages`). A micro-batch of rows moves stage to stage over the stage link (`LINKS`, labelled illustrative), different micro-batches occupy different stages at once, and a row's
+next token cannot start before its previous one has left the last stage (asserted at every launch). Limits that bind, each counted: the per-token dependency, the micro-batch size, the KV capacity (the smallest of the stages', `CostModel.kv_capacity_per_stage`) and the stage-link bandwidth and latency.
+Colocated, chunked batching only (other combinations raise `ValueError`). With the option off every earlier number is bit-identical: `tests/test_bit_identical_inv18.py` (digests of the INV-10 overlap runs, computed on 53c82e8) beside the INV-02, INV-08 and INV-10 fixtures and the trace hashes of `tests/test_reasoning_inv15.py`.
+Tests (`tests/test_pipeline_stages_inv18.py`): a hand-computed 2-stage flow, a hand-computed single request, the dependency rule, throughput rising with sessions until the stage bound and then flat, KV capacity binding the running rows, the link bound, the launch-rate bound.
+
+`examples/stage_fill.py` replaces INV-10's assumed bubble filling with simulation: INV-15's speed-first design at 1x to 24x the INV-15 probe's sessions (40 k sessions at 3 k per second), Llama-3-70B and 8B, three INV-15 cells each, 42 runs, one seed
+(`examples/stage_fill_cache.jsonl`; `--report` writes `examples/stage_fill.json`). Results: `examples/results.md` section 37 and the Inference Architecture Lab's `results/investigation/inv18_stage_fill.md`.
+
+Reading (each figure: method, then caveat):
+
+1. **The pipeline fills past INV-10's assumption: 0.49 to 1.61 sessions per chip at 70B and 8.9 to 16.6 at 8B meeting the 30 ms per-token target, 185% to 314% (70B) of the stage-fill reading.** Method: the saturation runs, scored with INV-08's rule, nothing extrapolated above a simulated point. Rung R4. Caveat: INV-10's reading started from a probe that held about 14 sessions in progress.
+2. **Stage busy time does not bind: 70B busiest stage 34% to 38% busy at up to 900 sessions in progress (per-token p95 reaches 31 ms; the coding anchor misses the target at 16x); 8B is KV-bound (92% to 99% used, busiest stage 81% to 93%).** Rung R4. Caveat: 70B capacity is a lower bound (the grid stops at 24x).
+3. **Provisional: the 70B cost ratio at the simulated fill is 3.2x to 3.8x (INV-15: 19.9x to 46.8x; stage-fill reading 3.5x to 4.6x); 8B 1.57x, 0.30x and 0.27x.** Rung R4. Caveat: the capacity-first side is INV-15's old probe, which holds at most about 300 sessions in progress; the ratios are biased towards speed-first and await INV-19's probe.
+
+Assumptions (labelled in the code): the scheduling overhead of a micro-batch is latency, not a stage hold; each micro-batch carries 1/pp of the chunk budget (at least half of that); the running-row limit is lifted in the saturation runs; busy and link fractions are the steady-window means.
 
 ## Measured device model and projection (brief INV-07, opt-in)
 

@@ -1581,3 +1581,17 @@ Reading (each figure: method, then caveat):
 4. **Second seed of INV-15's 70B map: no winner changes (36 of 36 cost, 36 of 36 latency); the largest change in a cell's cost ratio is 69% (46.5x to 14.3x at the coding shape, 2% tool share), and the `agent` preset's ratio moves from 15.3x to 42.9x.** The ratio range goes from 19.9x to 55.9x (seed 1) to 14.3x to 54.8x (seed 2); the largest change in a capacity-first cost is 41%; the largest in a latency ratio is 6.9%. The cost ratio is noisy between seeds (a probe's extrapolation), the winner is not.
 
 Caveats: one seed except task 4; the sliding-window multiple, the DeepSeek-V3 shape and the MoE expert-touch rule are approximations; no model's accuracy is simulated. Full tables: `examples/model_churn.json` and the Inference Architecture Lab's `results/investigation/inv16_model_churn.md`.
+## 37. Per-stage pipeline: does stage fill hold? (`examples/stage_fill.py` -> `examples/stage_fill.json`; hand-written, not rendered by `results.py`)
+
+Rung R4 (system-level simulation; nothing measured). `Parallel.pipeline = "stages"` makes each pipeline stage a server; INV-15's speed-first design was run at k = 1, 2, 4, 8, 16, 24 times its probe (40 k sessions at 3 k per second) in three INV-15 cells per size (coding anchor 309 to 1 at 10% tool share, a 30-to-1 cell at 30%, reasoning anchor 2 to 1 at 10%), 42 runs, one seed. Scored with INV-08's `score`, the utilisation limit capped at each run's own, the best run that meets the latency target taken. Per run: stage busy fraction, per-token p50 and p95, tokens/s/device, binding limit (`examples/stage_fill.json`; full tables in the Inference Architecture Lab's `results/investigation/inv18_stage_fill.md`).
+
+| Size | Cell | Best k | Sessions per chip (INV-10 stage-fill reading) | Busiest stage busy | Per-token p50 / p95 (ms) | Tokens/s/device | Cost ratio to capacity-first (INV-15 instance / stage-fill / simulated) |
+|---|---|---|---|---|---|---|---|
+| 70B | coding anchor | 8x | 0.49 (0.26) | 38% | 25.2 / 31.5 | 16.0 | 19.9x / 3.5x / 3.79x |
+| 70B | middle | 24x | 1.52 (0.69) | 36% | 28.0 / 31.1 | 38.2 | 46.4x / 4.1x / 3.38x |
+| 70B | reasoning anchor | 24x | 1.61 (0.51) | 34% | 28.4 / 30.6 | 21.7 | 46.8x / 4.6x / 3.21x |
+| 8B | coding anchor | 16x | 8.89 (0.27) | 93% | 22.5 / 25.7 | 559.0 | 18.0x / 13.8x / 1.57x |
+| 8B | middle | 24x | 15.42 (0.31) | 84% | 12.1 / 13.8 | 1245.3 | 11.1x / 6.9x / 0.30x |
+| 8B | reasoning anchor | 24x | 16.64 (0.25) | 81% | 10.5 / 13.4 | 1048.4 | 14.4x / 7.9x / 0.27x |
+
+Reading: the pipeline fills past INV-10's assumed fill (0.49 to 1.61 sessions per chip at 70B, 8.9 to 16.6 at 8B, while meeting the 30 ms per-token target); stage busy time does not bind (70B busiest stage 34% to 38% busy at up to 900 sessions in progress, KV used 20% to 21%; 8B KV-bound at 92% to 99%); the 70B coding anchor misses the target at 16x (SLO attainment 48%) and the other 70B cells meet it at 24x, the grid's end, so 70B capacity is a lower bound. The cost ratios are provisional: the capacity-first side is INV-15's old probe, which holds at most about 300 sessions in progress (INV-19), so they are biased towards speed-first. Caveats: one seed; scheduling overhead is latency, not a stage hold; NVLink 5 preset as the stage link (illustrative, not varied); micro-batch chunk budget 1/pp of the step budget, at least half of that (ASSUMPTION); the running-row limit is lifted (INV-15's runs never reached it).

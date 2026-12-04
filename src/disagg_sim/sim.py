@@ -185,6 +185,8 @@ class SimConfig:
                 parts.append(f"{k}={getattr(self, k)}")
                 if getattr(getattr(self, k), "pp_microbatches", 1) > 1:
                     parts.append(f"{k}.pp_microbatches={getattr(self, k).pp_microbatches}")
+                if getattr(getattr(self, k), "pipeline", "off") != "off":     # brief INV-18
+                    parts.append(f"{k}.pipeline={getattr(self, k).pipeline}")
         if self.quantised:
             parts.append(f"formats w={self.weight_format} kv={self.kv_format} compute={self.compute_format}")
         if self.model.is_moe:
@@ -1353,6 +1355,254 @@ class ScheduledInstance(Instance):
                 yield from self.idle()
 
 
+# ──────────────────────────────────────── brief INV-18: per-stage pipeline ──
+def pipeline_flow(sfree: list, lfree: list, t: float, stage_t, hop_ser: float, hop_lat: float) -> float:
+    """Push one micro-batch through the stage servers and return the time it leaves the last one.
+
+    Each stage is a server that works on one micro-batch at a time, in the order they entered; between two stages the stage link
+    is held for ``hop_ser`` seconds (the activations over the link bandwidth) and the data then takes ``hop_lat`` more (latency,
+    nothing held). ``sfree[s]`` and ``lfree[s]`` are when stage s and the link after it are next free; both are updated. Because
+    every micro-batch visits the stages in the same order this is exactly what a queue at each stage would do (a flow shop with
+    a fixed order), without an event per stage."""
+    last = len(stage_t) - 1
+    for s, ts in enumerate(stage_t):
+        start = sfree[s] if sfree[s] > t else t
+        t = start + ts
+        sfree[s] = t
+        if s < last:
+            start = lfree[s] if lfree[s] > t else t
+            t = start + hop_ser
+            lfree[s] = t
+            t += hop_lat
+    return t
+
+
+class StagedInstance(ScheduledInstance):
+    """A colocated instance whose pipeline stages are separate servers (brief INV-18; ``Parallel.pipeline`` "stages", chunked
+    batching, paged or other KV policy, recompute preemption, no speculative decoding, ``sched`` "none").
+
+    The running rows are split into micro-batches of about ``len(decoding rows) / M`` rows (M = ``pp_microbatches``, default pp;
+    at most ``pipeline_mb_rows``) that enter stage 1 one after another and move stage to stage, so different micro-batches occupy
+    different stages at once. A launch happens whenever stage 1 is free (and ``pipeline_launch_s`` has passed since the last) and
+    some row can step. Limits that bind, each counted:
+
+    * per-token dependency: a row sits in at most one micro-batch; its next token cannot start stage 1 before its previous one has
+      left the last stage (``inflight``, asserted at every launch);
+    * micro-batch size: rows per micro-batch as above, and the prefill chunk each micro-batch carries is the step's token budget
+      divided by M (at least half of it, so decode rows cannot starve prefill; ASSUMPTION);
+    * KV capacity: ``kv_cap`` is the smallest of the stages' (``CostModel.kv_capacity_per_stage``, SRAM or the attached DRAM tier
+      as the device puts it), shared by all rows; paged blocks are allocated at launch and a victim, if any, is never in flight;
+    * stage link bandwidth and latency: in the stage times (``hop_ser``, ``hop_lat``).
+
+    ``busy`` is the busiest stage's busy seconds, so ``busy / horizon`` is the bottleneck stage's utilisation (what the capacity
+    estimate's utilisation limit should bind on); ``stage_busy`` the stage-seconds over all stages; ``active_s`` the seconds with at
+    least one micro-batch in flight. Tool waits, prefix caching and the keep or swap KV policies are those of ``ScheduledInstance``;
+    a swap's host-link seconds are added to the next micro-batch's latency and hold no stage (simplification)."""
+
+    def __init__(self, sim: "Simulation", idx: int):
+        par = sim.cfg.parallel_for("colocated")
+        self.par, self.pp = par, par.pp
+        self.kind_busy = [0.0, 0.0, 0.0]            # seconds busy of the first stage, of each middle stage, of the last stage
+        super().__init__(sim, idx)
+        if self.policy != "chunked":
+            raise ValueError("pipeline stages is modelled with batch_policy='chunked' only")
+        self.M = par.pp_microbatches if par.pp_microbatches > 1 else par.pp
+        self.mb_cap, self.launch_s = par.pipeline_mb_rows, par.pipeline_launch_s
+        self.sfree = [0.0] * par.pp
+        self.lfree = [0.0] * (par.pp - 1)
+        self.inflight: set[int] = set()
+        self.n_mb = 0                           # micro-batches in flight
+        self._mb_t = 0.0
+        self.mb_area = 0.0                      # integral of micro-batches in flight over time
+        self.next_launch = 0.0
+        self.launches = 0
+        self.launch_rows = 0                    # decode rows, summed over launches
+        self.launch_tokens = 0
+        self.active_s = 0.0
+        self._active_until = 0.0
+        self._acct_t = 0.0
+        self._acct_dt = 0.0
+        self.link_busy = 0.0                    # seconds one stage link was held (each boundary's link is held equally)
+        self.fill_bins: dict[int, float] = {}   # sample-period bin of a launch -> stage-seconds it will use
+        self.kv_blocked = 0                     # launches where the queue's head did not fit in KV memory
+        self.row_blocked = 0                    # ... or the running-row limit was reached with work queued
+        self.grow_deferred = 0                  # rows held back from a launch because no block could be freed
+        self.kv_stage_caps = self.cost.kv_capacity_per_stage()
+
+    @property
+    def stage_busy_s(self) -> list:
+        f, m, l = self.kind_busy
+        return [f] + [m] * (self.pp - 2) + [l]
+
+    @property
+    def busy(self) -> float:
+        return max(self.kind_busy if self.pp > 2 else (self.kind_busy[0], self.kind_busy[2]))
+
+    @busy.setter
+    def busy(self, v: float) -> None:        # the base class initialises it; it is derived here
+        pass
+
+    def _area(self, now: float) -> None:
+        self.mb_area += self.n_mb * (now - self._mb_t)
+        self._mb_t = now
+
+    def grow_ready(self, rows: list[Request]) -> list[Request]:
+        """Paged KV: each row about to step needs room for its context; free blocks by preempting the latest-arrived row
+        that is not in a micro-batch. A row that cannot be given room waits (counted)."""
+        if not self.paged:
+            return rows
+        gone: set[int] = set()
+        keep = []
+        for r in rows:
+            if r.rid in gone:
+                continue
+            need = self.units(r.prompt_len + r.tokens_out - r.covered)
+            if need <= r.alloc:
+                keep.append(r)
+                continue
+            ok = True
+            while not self.room(need - r.alloc):
+                victims = [x for x in self.running if x.rid not in self.inflight]
+                victim = victims[-1]
+                self.preempt(victim)
+                gone.add(victim.rid)
+                if victim is r:
+                    ok = False
+                    self.grow_deferred += 1
+                    break
+            if ok:
+                self.set_alloc(r, need)
+                keep.append(r)
+        return [r for r in keep if r.rid not in gone]
+
+    def launch(self) -> bool:
+        env, cfg = self.env, self.sim.cfg
+        now = env.now
+        ready, n_dec = [], 0
+        for r in self.running:
+            if r.done_prompt >= r.target:
+                n_dec += 1
+                if r.rid not in self.inflight:
+                    ready.append(r)
+        k = max(1, -(-n_dec // self.M))
+        if self.mb_cap:
+            k = min(k, self.mb_cap)
+        dec = heapq.nsmallest(k, ready, key=lambda r: (r.last_token, r.rid)) if ready else []
+        dec = self.grow_ready(dec)
+        tau = max(1, self.budget // self.M)
+        nt = len(dec)
+        left = max(tau - nt, tau // 2)
+        part = []
+        for r in self.running:
+            if left <= 0:
+                break
+            if r.done_prompt < r.target and r.rid not in self.inflight:
+                c = min(r.target - r.done_prompt, left)
+                part.append((r, c))
+                left -= c
+        while self.queue and left > 0 and len(self.running) < self.batch_cap and not self.swapped:
+            r = self.try_admit()
+            if r is None:
+                self.kv_blocked += 1
+                break
+            c = min(r.target - r.done_prompt, left)
+            part.append((r, c))
+            left -= c
+        if self.queue and len(self.running) >= self.batch_cap:
+            self.row_blocked += 1
+        if not dec and not part:
+            return False
+        for r in dec:
+            assert r.rid not in self.inflight, "a row's next token cannot start before its previous one left the last stage"
+        ctx = sum(r.prompt_len + r.tokens_out for r in dec)
+        chunks = [(r.done_prompt, c, r.done_prompt + c == r.target) for r, c in part]
+        pre = sum(c for _, c in part)
+        self.computed_tokens += pre
+        self.recompute_tokens += sum(c for r, c in part if r.tokens_out)
+        cost = self.cost.step_mixed(ctx, len(dec), chunks)
+        cost = self.finish_cost(cost, [r for r, c in part if r.done_prompt + c == r.target])
+        extra = 0.0
+        if self.swap_t:
+            extra, self.swap_t = self.swap_t, 0.0
+        st = cost.stage_t
+        self._area(now)
+        exit_t = pipeline_flow(self.sfree, self.lfree, now + cost.overhead + extra, st, cost.hop_ser, cost.hop_lat)
+        used = cost.stage_busy_s
+        self.kind_busy[0] += st[0]
+        self.kind_busy[1] += st[1]
+        self.kind_busy[2] += st[-1]
+        self.stage_busy += used
+        self.link_busy += cost.hop_ser
+        self.launches += 1
+        self.launch_rows += len(dec)
+        self.launch_tokens += len(dec) + pre
+        self.steps += 1
+        self.flops += cost.flops
+        self.bytes += cost.bytes
+        self.batch_sum += len(dec) + len(part)
+        self.account_power(cost.time, cost.compute_j, cost.memory_j, cost.bound)
+        self.comm_time += cost.comm_time
+        self.comm_j += cost.comm_j
+        if cost.bound == "compute":
+            self.compute_bound_time += used
+        b = int(now / cfg.sample_dt)
+        self.fill_bins[b] = self.fill_bins.get(b, 0.0) + used
+        lo = now if now > self._active_until else self._active_until
+        if exit_t > lo:
+            self.active_s += exit_t - lo
+            self._active_until = exit_t
+        self._acct_dt += now - self._acct_t        # the time integrals of ``account`` run over the wall time between launches,
+        self._acct_t = now                         # folded in every 64 launches (a cheap approximation of the per-step update)
+        if self.launches % 64 == 0:
+            self.account(self._acct_dt)
+            self._acct_dt = 0.0
+        if self.sim.attrib:
+            w = [(r, 1) for r in dec] + [(r, c) for r, c in part]
+            total = sum(x for _, x in w)
+            ds = used * self.par.tp
+            for x, wt in w:
+                x.energy_j += cost.energy * wt / total
+                x.dev_s += ds * wt / total
+        for r in dec:
+            self.inflight.add(r.rid)
+        for r, _ in part:
+            self.inflight.add(r.rid)
+        self.n_mb += 1
+        ev = env.timeout(exit_t - now)
+        ev.callbacks.append(lambda _e, d=dec, p=part: self.complete(d, p))
+        if self.sim.tracer.enabled:
+            self.sim.tracer.span(self.name, "step", f"mb d={len(dec)} c={len(part)}", now, exit_t - now)
+        self.next_launch = now + self.launch_s
+        return True
+
+    def complete(self, dec: list[Request], part: list) -> None:
+        self._area(self.env.now)
+        self.n_mb -= 1
+        for r in dec:
+            self.inflight.discard(r.rid)
+        for r, _ in part:
+            self.inflight.discard(r.rid)
+        self.after_decode(dec)
+        for r, c in part:
+            r.done_prompt += c
+            if r.done_prompt == r.target:
+                self.prefill_done(r)
+        if self._wake is not None and not self._wake.triggered:
+            self._wake.succeed()
+
+    def run(self):
+        env = self.env
+        while True:
+            self.boundary()
+            if env.now < self.next_launch:
+                yield env.timeout(self.next_launch - env.now)
+            if self.sfree[0] > env.now:
+                yield env.timeout(self.sfree[0] - env.now)
+            if self.launch():
+                continue
+            yield from self.idle()
+
+
 class ScheduledPrefillInstance(ScheduledInstance):
     """A prefill-pool instance with the levers (brief 20A2; disaggregated mode with ``SimConfig.scheduled``).
 
@@ -1575,6 +1825,8 @@ class Simulation:
             self.instances: list[Instance] = self.prefill + self.decode
         elif cfg.mode == "colocated":
             cls = ScheduledInstance if self.scheduled else ColocatedInstance
+            if cfg.parallel_for("colocated") is not None and cfg.parallel_for("colocated").staged:
+                cls = StagedInstance                  # brief INV-18
             self.colocated = [cls(self, i) for i in range(cfg.n_colocated)]
             self.instances = list(self.colocated)
         else:
@@ -1630,6 +1882,16 @@ class Simulation:
         if cfg.fast_forward and cfg.mode == "disagg":
             raise ValueError("fast_forward is the plain decode instance's fast path: not with parallelism, "
                              "quantisation, speculative decoding or mixture-of-experts models")
+        for role in ("prefill", "decode", "colocated"):          # brief INV-18: the per-stage pipeline is colocated, chunked only
+            par = cfg.parallel_for(role)
+            if par is not None and par.staged:
+                if cfg.mode != "colocated":
+                    raise ValueError("Parallel.pipeline='stages' is modelled in colocated mode only")
+                if cfg.batch_policy != "chunked":
+                    raise ValueError("Parallel.pipeline='stages' needs batch_policy='chunked'")
+                if cfg.speculative is not None or cfg.sched != "none" or cfg.preemption == "swap" or cfg.fast_forward:
+                    raise ValueError("Parallel.pipeline='stages' is not modelled with speculative decoding, a scheduling "
+                                     "placement, swap preemption or fast_forward")
         sp = cfg.speculative
         if sp is not None:
             if sp.gamma < 1 or not 0.0 <= sp.alpha <= 1.0:
