@@ -508,6 +508,16 @@ golden digests and the SHA-256 of the two earlier trace files, and pins the pres
 INV-09's tool levers and INV-12's host-scheduling cells on it and reads the two earlier workloads from their own sweeps (`examples/three_workloads_cache.jsonl`); results:
 `examples/results.md` section 34 and the Inference Architecture Lab's `results/investigation/inv13_three_workloads.md`.
 
+## Speed-first against capacity-first: a crossover map (brief INV-15)
+
+`examples/speed_vs_capacity.py` maps where a speed-first SRAM design beats a capacity-first HBM design over two workload axes: the whole-task input-to-output token ratio and
+the tool share of task time. The generation-heavy agent is `src/disagg_sim/reasoning.py` (`agent-reasoning`, an ASSUMPTION, parametric; not a registry preset, so every
+earlier workload, config and number is bit-identical: `tests/test_reasoning_inv15.py` re-checks the 14 INV-02 golden digests and the SHA-256 of the two earlier trace files). Six shapes
+from a coding-agent shape (about 309 to 1) to a reasoning-heavy one (about 2 to 1; output 160 to 4,500 tokens a step, the upper end inside the published thinking-token averages of
+arXiv:2501.19393 Table 8) by six tool shares, Llama-3-70B and 8B, INV-08's four-HBM-stack chip against INV-08's SRAM-plus-HBM placement with INV-10's pipeline overlap at M = pp, H100 and
+B200 as the reference, one seed, 666 runs (`examples/speed_vs_capacity_cache.jsonl`); `--report` writes `examples/speed_vs_capacity.json`. Results: `examples/results.md` section 35 and the
+Inference Architecture Lab's `results/investigation/inv15_speed_vs_capacity.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

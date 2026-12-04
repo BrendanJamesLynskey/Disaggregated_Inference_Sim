@@ -13,6 +13,7 @@ __pycache__/
 !examples/tradeoffs.json
 !examples/agentic.json
 !examples/memory_hierarchy.json
+!examples/speed_vs_capacity.json
 !src/disagg_sim/data/*.json
 examples/agentic_cache.jsonl
 !examples/agentic_coefficients.json
