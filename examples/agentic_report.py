@@ -169,18 +169,40 @@ def r3_levers(path: Path) -> dict:
 
 
 def overlap_table(d: dict, r3: dict) -> str:
-    out = ["| Lever | R3: tiny engine (engine time / wall time / energy) | R4: llama3-8b on H100 (model time / task latency / energy) | R4: llama3-8b on the SRAM ASIC | Agreement |",
+    """Where R3 (the tiny engine, INV-01) and R4 (this simulator) price the same lever: the change from each one's baseline."""
+    def e(system, lever, k):
+        return _eff(d, "llama3-8b", system, "agent", lever, k)
+
+    def tri(system, lever):
+        return f"{pct(e(system, lever, 'trace.model_p50'))} / {pct(e(system, lever, 'trace.latency_p50'))} / {pct(e(system, lever, 'trace.energy_p50'))}"
+
+    def r3t(name):
+        x = r3[name]
+        return f"{x['d_engine_pct']:+.0f}% / {x['d_wall_pct']:+.0f}% / {x['d_energy_pct']:+.0f}%"
+    b = find(d, "llama3-8b", "h100", "agent", "all")
+    st = (b["structured"]["usd_per_successful_task"] - b["trace"]["usd_per_successful_task"]) / b["trace"]["usd_per_successful_task"]
+    stl = (b["structured"]["latency_s"]["p50"] - b["trace"]["latency_s"]["p50"]) / b["trace"]["latency_s"]["p50"]
+    keep_m, prefix_m = e("h100", "keep", "trace.model_p50"), e("h100", "prefix", "trace.model_p50")
+    mask = r3["Token mask on structured outputs (40 of 512 allowed, assumption)"]
+    out = ["| Lever | R3, tiny engine: engine time / wall time / energy | R4, Llama-3-8B on an H100: model time / task latency / energy | R4 on the illustrative SRAM ASIC | Agree? |",
            "|---|---|---|---|---|"]
-    for name, key, why in R3_MAP:
-        x = r3.get(name)
-        if x is None:
-            continue
-        cells = []
-        for system in ("h100", "sram-asic"):
-            e = d["effects"].get(f"llama3-8b|{system}|agent", {}).get(key, {})
-            cells.append(f"{pct(e.get('trace.model_p50'))} / {pct(e.get('trace.latency_p50'))} / {pct(e.get('trace.energy_p50'))}")
-        out.append(f"| {name} (R4: {d['levers'][key]['label']}) | {x['d_engine_pct']:+.0f}% / {x['d_wall_pct']:+.0f}% / {x['d_energy_pct']:+.0f}% | "
-                   f"{cells[0]} | {cells[1]} | {why} |")
+    out.append(f"| Skip the LM head on prompt tokens | {r3t('Prefill mode (skip LM head on prompt tokens)')} | {tri('h100', 'lm-head-last')} | {tri('sram-asic', 'lm-head-last')} | "
+               "Same sign, very different size. The tiny engine's head is about a quarter of a token's cycles (512-token vocabulary against a 64-wide model); "
+               "at a 128,256-token vocabulary and 4,096 width it is 7% of the matmul parameters, and prefill is a minority of a task's time once KV is reused. |")
+    out.append(f"| Reuse the KV of the whole context between calls (R3 *keep*; R4 *prefix cache*, whose chain includes the session's own earlier steps) | "
+               f"{r3t('Keep KV over tool waits')} | {tri('h100', 'prefix')} | {tri('sram-asic', 'prefix')} | "
+               f"Yes on engine and model time ({r3['Keep KV over tool waits']['d_engine_pct']:+.0f}% against {pct(prefix_m)}), and on the sign everywhere. Wall time and energy differ because R4's tasks wait on tools for 127 s of 260 s "
+               "and pay the static power of the whole cluster, and because the ASIC's model time is already small. |")
+    out.append(f"| Keep the KV pinned over tool waits (no prefix cache) | {r3t('Keep KV over tool waits')} | {tri('h100', 'keep')} | {tri('sram-asic', 'keep')} | "
+               "Yes on the H100. R4 adds a capacity limit R3 does not model: pinned contexts are dropped when the device fills, which decides the measured-trace result in finding 2. |")
+    out.append(f"| Swap the KV to host memory over tool waits (R3 DDR at 200 MB/s; R4 PCIe 5) | {r3t('Swap KV over tool waits, DDR link')} | {tri('h100', 'swap')} | {tri('sram-asic', 'swap')} | "
+               "Yes in sign and order: swap trails keep by a few points on both (R3 trails only on the UART link, -58% engine time but +128% wall time; R4's link is fast, but swap-out and -in stall the next step). |")
+    out.append(f"| Share only the system prompt between tasks (R3 *prefix reuse*) | {r3t('Prefix reuse, DDR link (assumed 200 MB/s)')} | not run | not run | "
+               "Not comparable: R3 restores the shared prefix only, R4's cache also holds each session's history (the row two above). A shared-prefix-only cache is not a lever in R4. |")
+    out.append(f"| Structured output (token mask) | {r3t('Token mask on structured outputs (40 of 512 allowed, assumption)')} | none in model time; on the all-levers stack cost per successful task {pct(st)}, task latency {pct(stl)} (retries only) | same | "
+               f"Same sign, similar size (a percent or two). R3 saves head work by masking the vocabulary ({mask['d_engine_pct']:+.1f}% engine time); R4 does not model that, only the retries a masked step avoids at an assumed 5% parse-failure rate. |")
+    out.append(f"| Speculative decoding (gamma 3, alpha 0.7) | verify-k, k 4: 0.55x tokens/s as built (no weight reuse across the verified tokens); 2.21x if weights were reused 4x (assumption) | {tri('h100', 'spec')} | {tri('sram-asic', 'spec')} | "
+               "Agrees with R3's *assumed* weight-reuse case, not the engine as built: a GPU or the ASIC reads the weights once per verify pass, so model time falls about 26% (H100) and 55% (ASIC); R3's engine reads each weight once per token and loses. |")
     return "\n".join(out)
 
 
@@ -313,10 +335,92 @@ def section_29(d: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+SIM_URL = "https://github.com/BrendanJamesLynskey/Disaggregated_Inference_Sim"
+
+
+def investigation_md(d: dict, r3: dict, sim_commit: str) -> str:
+    """The investigation repo's results/investigation/inv02_system_levers.md."""
+    L = ["# INV-02: the levers at system scale (R4)", "",
+         f"Rung R4 of the ladder: agent sessions in [Disaggregated_Inference_Sim]({SIM_URL}), a SimPy discrete-event simulator of LLM serving with a "
+         f"roofline cost model, at commit `{sim_commit}` (the sweep itself ran on `{d['meta']['simulator_commit']}`; results are in `inv02_agentic.json`, "
+         f"{d['meta']['generated']}). Everything on this page is **modelled**, not measured on hardware: the devices are datasheet-based rooflines (H100, B200) and "
+         f"an illustrative SRAM-heavy chip, and each number is one simulated run with one seed.", "",
+         "## Method", "", method_text(d), "",
+         "The workload is INV-01's `realistic` trace preset (`agent`: assumed lengths, waits and fan-out; the step count from Manus's \"about 50 tool calls per task\") and "
+         "the same generator driven by INV-03's measured statistics (`agent-measured`: one author's sessions on one provider). A step is one request; a tool wait holds no request; "
+         "a sub-agent shares its parent's prefix and the parent's next step joins it. The per-task metrics are the critical path's model, queue and tool time, steps and tokens per "
+         "task, energy per task (dynamic, plus the cluster's static power shared by task latency so that waits cost energy) and cost per successful task (retries under an "
+         "assumed parse-failure probability, which a structured output removes). The SRAM-heavy chip's derivation, with its CACTI runs, is in the simulator's results.md "
+         "section 29 and `inv02_cacti_1MiB_22nm_bus512.*`.", "",
+         "## Three findings", "", findings_md(d), "",
+         "## Lever table at R4", "",
+         "Change from the baseline (paged KV, KV freed at every tool wait, no prefix cache), same offered load. Each lever is one change; the lower rows stack them. "
+         f"The full per-system tables (p50, p95, p99, the model / queue / tool split, steps, tokens, energy, cost, tokens/s/user and /device) are in the simulator's "
+         f"[results.md section 29]({SIM_URL}/blob/main/examples/results.md) and in `inv02_agentic.json`.", ""]
+    for preset in PRESETS:
+        L += [f"**Task latency p50, `{preset}`:**", "", delta_matrix(d, preset, "trace.latency_p50", ""), "",
+              f"**Cost per successful task, `{preset}`:**", "", delta_matrix(d, preset, "trace.usd_per_success", ""), "",
+              f"**Energy per task p50, `{preset}`:**", "", delta_matrix(d, preset, "trace.energy_p50", ""), ""]
+    L += ["**Structured output** (all steps masked: no parse failures; the lever only removes retries at an assumed failure probability of "
+          f"{d['meta']['parse_failure_probability_assumption']}):", "", structured_table(d, "agent"), "",
+          "**The assumed and the measured trace side by side** (how much a conclusion depends on the numbers):", "", preset_comparison(d), "",
+          "![Lever effects, assumed trace](inv02_levers_agent.png)", "", "![Lever effects, measured trace](inv02_levers_agent-measured.png)", "",
+          "## Interactivity against throughput", "",
+          "Tokens/s/user (the median over model calls of 1/TPOT) against tokens/s/device, one curve per lever stack, one point per offered load (0.01 to 1 sessions per second; "
+          "the points carry each run's mean concurrent sessions, 0.7 to 57). Rings mark each panel's Pareto frontier. In every panel the all-levers stack is the frontier: stacking "
+          "the levers moves the whole curve outward instead of trading one axis for the other, and the baseline is never on it.", "", pareto_summary(d), ""]
+    for model in MODELS:
+        for preset in PRESETS:
+            L += [f"![Interactivity against throughput, {model}, {preset}](inv02_pareto_{model}_{preset}.png)", ""]
+    L += ["## Trends", "",
+          "**Tool-wait fraction.** The trace's tool waits scaled by 0.25 to 4. Task latency grows with the wait on every system, and cost per successful task grows more slowly "
+          "(the work is the same; only the time a task occupies the cluster's static power grows). The SRAM chip's latency advantage over the H100 holds across the range, "
+          "while its cost per task stays above the H100's at every point: it pays the same static power over a longer task on 8 or 64 chips.", "",
+          "![Trend with tool wait](inv02_trend_toolwait.png)", "",
+          "**Shared-prefix length.** The system prompt and tool definitions from 1,000 to 48,000 tokens. With a prefix cache the shared part is computed once, so latency rises "
+          "slowly (every context grows, and each decode step reads more KV); on an H100 with Llama-3-8B and the adaptive stack the share of steps within their SLO falls from 98% to 76% "
+          "at 48,000 tokens, because the median TPOT rises from 14 to 25 ms (every decode step reads more KV) and the p99 TTFT from 1.4 to 4.0 s (longer contexts to prefill).", "", "![Trend with shared prefix](inv02_trend_sharedprefix.png)", "",
+          "**Concurrent sessions.** Read from the Pareto runs: tokens/s/device rises with concurrency while tokens/s/user falls, and without a prefix cache the baseline "
+          "is already past its SLOs at 15 concurrent sessions on one H100 with Llama-3-8B (11% of steps within SLO) and 1% at 32.", "",
+          "![Trend with concurrent sessions](inv02_trend_sessions.png)", "",
+          "## Where R3 and R4 overlap", "",
+          "R3 (INV-01) prices the same levers on the tiny engine (a 50 MHz FPGA decoder, 128-token contexts, 512-token vocabulary, tiny traces); R4 prices them for 8B and 70B "
+          "models on datacentre parts. The table sets each lever's change from its own baseline side by side, with whether the two agree and why they differ. Where they "
+          "disagree the cause is stated; none is a bug in either model.", "", overlap_table(d, r3), "",
+          "What transfers from the tiny engine to scale is the *structure* (keeping KV removes most of the model time; swapping trails keeping; the LM head's cost grows with the "
+          "vocabulary; verification pays only if weights are reused across the verified tokens). What does not transfer is any size: the tiny engine's contexts, vocabulary and "
+          "link speeds put its percentages on a different scale, and it does not calibrate a 70B chip.", "",
+          "## Coefficients for the site's calculators", "",
+          "`inv02_calculator_coefficients.json` (schema `inv02_calculator_v1`) carries what a \"Try it\" calculator needs, generated by the simulator "
+          "(`examples/agentic_coefficients.py`) and never retyped:", "",
+          "| Key | Content |", "|---|---|",
+          "| `schema` | this table, and the closed forms below, as text |",
+          "| `systems[model\\|system]` | devices per instance; `flops_rate`, `byte_rate`, `sram_rate`, `sram_bytes` of the instance as one device; `step_overhead_s`; `idle_w`; `pj_per_flop`, `pj_per_byte`, `sram_pj_per_byte`; KV capacity in tokens for bf16, fp8 and int4; the host link; `model` (`matmul_params`, `n_layers`, `d_model`, `weight_bytes_total`, `weight_bytes_streamed`, `embedding_row_bytes`, `kv_bytes_per_token`); `vectors` (expected outputs of the cost model at 4 prefill, 3 decode and 3 swap points) |",
+          "| `closed_forms` | prefill chunk, decode step, swap, the SRAM split, energy and the adaptive rule, as formulas |",
+          "| `trends` | the sweep's own task-level numbers over the tool-wait scale and the shared-prefix length, for the prefix cache and for the adaptive stack, for loaded systems |",
+          "| `retry_model`, `presets`, `usd_per_device_hour` | the assumed parse-failure probability and retries, each preset's mean tool wait and SLOs, the prices |", "",
+          "The closed forms are for one session alone on an instance (no batching, no queueing); `trends` includes contention. The simulator's `tests/test_agentic.py` reproduces every "
+          "stored vector from the closed forms to 1e-9 on all six model and system pairs, which is the check a calculator should repeat.", "",
+          "## Assumptions and limits", "",
+          "* The parse-failure probability (0.05, up to 3 retries) and the speculative acceptance rate (0.7) are assumptions; the retry model is applied after the simulation and does not load the system. With these values a task almost never fails outright, so the effect of structured output is a few percent of cost.",
+          "* Prices per device-hour (H100 $3.00, B200 $5.00, SRAM chip $2.00) are illustrative; the chip's is an assumption. Cost charges the device-seconds a task uses, not idle capacity.",
+          "* The SRAM chip is a stated-rule illustration: 1 GiB of SRAM per chip over one HBM stack, 60 W static power (the least certain number), 8 chips per 8B instance and 64 per 70B instance (about half the BF16 weights in SRAM). Its static energy dominates a task at these loads; a deployment that shared idle chips between more sessions would look different.",
+          "* An instance of n devices is one bigger device on every system (no tensor-parallel communication), a stated optimism; the SRAM chip cannot be combined with parallelism in the model.",
+          "* Colocated serving only for keep, swap and adaptive; disaggregated rows discard KV at waits and rely on the prefill pool's prefix cache. Host memory for swapped KV is unlimited. The adaptive policy is a simplification of InferCept's cost model.",
+          "* One seed, 16 sessions per run for `agent` and 24 for `agent-measured` at the reference load (more, up to 60, in the Pareto runs). Differences of a few points are noise. The measured trace is one author's sessions on one provider.",
+          "* Agent sessions, the tool-wait policy and the SRAM chip are in the simulator's Python only: the JavaScript and Rust ports do not include them yet and no parity is claimed.", ""]
+    return "\n".join(L)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--section", action="store_true")
+    ap.add_argument("--investigation", metavar="OUT", help="write the investigation repo's inv02_system_levers.md here")
+    ap.add_argument("--r3", default=str(Path.home() / "Claude_sandbox/Decoder_Architecture_Explorer/results/investigation/inv01_task_costs.json"))
+    ap.add_argument("--sim-commit", default="")
     a = ap.parse_args()
     d = json.loads(DATA.read_text())
     if a.section:
         sys.stdout.write(section_29(d))
+    if a.investigation:
+        Path(a.investigation).write_text(investigation_md(d, r3_levers(Path(a.r3)), a.sim_commit))
