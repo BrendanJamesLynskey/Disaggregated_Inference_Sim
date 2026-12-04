@@ -73,6 +73,7 @@ from disagg_sim.hardware import (B200, H100_SXM, LINKS, LLAMA3_70B, LLAMA3_8B, M
 from disagg_sim.metrics import summarise  # noqa: E402
 from disagg_sim.sim import SimConfig, simulate  # noqa: E402
 from disagg_sim.workload import AGENT_WORKLOADS  # noqa: E402
+from disagg_sim.hardware import MODELS as HW_MODELS  # noqa: E402
 
 OUT = HERE / "memory_hierarchy.json"
 CACHE = HERE / "memory_hierarchy_cache.jsonl"
@@ -236,9 +237,11 @@ def configs() -> list[dict]:
 
 # ───────────────────────────────────────────────────────── one run ──
 def build_cfg(job: dict) -> tuple[SimConfig, dict]:
-    model = MODELS[job["model"]]
+    model = MODELS[job["model"]] if job["model"] in MODELS else HW_MODELS[job["model"]]    # INV-16: shapes outside the INV-08 screen
     if job.get("weights_fp8"):
         model = replace(model, weight_bytes=1.0)
+    if job.get("kv_scale"):                             # INV-16: absent from every earlier job
+        model = replace(model, kv_scale=job["kv_scale"])
     placement, preset = job["placement"], job["preset"]
     w = AGENT_WORKLOADS[preset]
     if placement in BASELINES:
@@ -289,14 +292,14 @@ def measure(job: dict) -> dict:
     preset = job["preset"]
     w = replace(AGENT_WORKLOADS[preset], wait_scale=job.get("wait_scale", 1.0))
     n = job.get("n", N_SESSIONS[preset])
-    reqs = w.generate(job["rate"], n, seed=SEED)
+    reqs = w.generate(job["rate"], n, seed=job.get("seed", SEED))   # INV-16: `seed` absent from every earlier job
     try:
         res = simulate(cfg, reqs)
     except ValueError as e:
         return {**key, "job": job, **info, "error": str(e)}
     m = summarise(res)
-    rows = task_table(res, seed=SEED)
-    tasks = summarise_tasks(res, seed=SEED)
+    rows = task_table(res, seed=job.get("seed", SEED))
+    tasks = summarise_tasks(res, seed=job.get("seed", SEED))
     devices = sum(i.cost.n_devices for i in res.instances)
     lo, hi = steady_window(list(_spans(res)))
     window = "steady"

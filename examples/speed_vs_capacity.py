@@ -84,7 +84,7 @@ class PointPreset(AgentPreset):
 
 
 def point_tasks(pt: dict) -> list[dict]:
-    return rs.reasoning_tasks(pt["t"], 48, 1, pt["wait_ms"])
+    return rs.reasoning_tasks(pt["t"], 48, pt.get("seed", 1), pt["wait_ms"])    # INV-16: `seed` absent from every INV-15 job
 
 
 def register(job: dict) -> str:
@@ -92,7 +92,7 @@ def register(job: dict) -> str:
     pt = job.get("point")
     if pt is None:
         return job["preset"]
-    key = f"pt-{pt['t']}-{pt['wait_ms']:.3f}"
+    key = f"pt-{pt['t']}-{pt['wait_ms']:.3f}" + (f"-s{pt['seed']}" if pt.get("seed", 1) != 1 else "")
     if key not in AGENT_WORKLOADS:
         AGENT_WORKLOADS[key] = PointPreset(key, key, "", ttft_slo=2.0, tpot_slo=0.03, task_list=tuple(point_tasks(pt)))
     mh.N_SESSIONS.setdefault(key, LIGHT_N)          # memory_hierarchy.measure evaluates this default eagerly

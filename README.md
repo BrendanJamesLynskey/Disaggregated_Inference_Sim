@@ -518,6 +518,17 @@ arXiv:2501.19393 Table 8) by six tool shares, Llama-3-70B and 8B, INV-08's four-
 B200 as the reference, one seed, 666 runs (`examples/speed_vs_capacity_cache.jsonl`); `--report` writes `examples/speed_vs_capacity.json`. Results: `examples/results.md` section 35 and the
 Inference Architecture Lab's `results/investigation/inv15_speed_vs_capacity.md`.
 
+## Model churn: a smaller KV per token, or a mixture of experts (brief INV-16)
+
+`ModelSpec.kv_scale` (default 1.0, off) multiplies the KV bytes per token, so a published KV design is the multiple that reproduces its KV size: multi-head latent attention
+(576 cached values a token a layer, from the DeepSeek-V3 config), a sliding-window hybrid (Gemma 3's one global layer in six with 1,024-token windows, 0.19 of dense on the `agent`
+trace, an ASSUMPTION because a capped layer is not a multiple of context). Two models were added to `MODELS`: `mixtral-8x22b` (config.json: 141B parameters, 39B active) and
+`deepseek-v3-shape` (an approximation, stated in the source). `examples/model_churn.py` re-runs INV-15's cells (3 x 3, the same axes) per shape, the three measured presets, INV-08's
+placement winner check, a KV-multiplier ladder down to 1/16 of dense GQA at the cell nearest a crossover, and a second seed of INV-15's 70B map (1,444 runs in all, 778 new, two
+workers, `nice`, 8 GiB cap); `--report` writes `examples/model_churn.json`. With the option off every earlier number is bit-identical: `tests/test_model_churn_inv16.py` re-checks
+the 14 INV-02 and 4 INV-08 golden digests, the SHA-256 of the two earlier trace files, and that INV-15's cached jobs keep their identity. Results: `examples/results.md` section 36
+and the Inference Architecture Lab's `results/investigation/inv16_model_churn.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

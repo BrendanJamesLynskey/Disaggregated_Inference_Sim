@@ -110,6 +110,10 @@ class ModelSpec:
     n_experts: int = 0
     top_k: int = 0
     n_shared_experts: int = 0
+    # KV bytes per token as a multiple of the dense GQA formula below (brief INV-16). 1.0 = off: the product with 1.0 is exact, so
+    # every earlier number is unchanged. Latent attention, sliding-window or sparse layers are expressed as the multiple that gives
+    # their published KV size (see examples/model_churn.py for the arithmetic of each shape).
+    kv_scale: float = 1.0
 
     def __post_init__(self):
         if self.prefill_lm_head not in ("all", "last"):
@@ -121,6 +125,8 @@ class ModelSpec:
                 raise ValueError("ced_replay must be at least 1 token")
             if self.ced_replay_on not in ("prefill", "decode"):
                 raise ValueError(f"unknown ced_replay_on {self.ced_replay_on!r}")
+        if not self.kv_scale > 0:
+            raise ValueError("kv_scale must be positive")
         if self.n_experts:
             if self.ced_encoder_layers:
                 raise ValueError("mixture-of-experts layers are modelled without CED only")
@@ -249,7 +255,7 @@ class ModelSpec:
     @cached_property
     def kv_bytes_per_token(self) -> float:
         """K and V, for every layer, for one token."""
-        return (2 * self.n_layers * self.n_kv_heads * self.head_dim) * self.kv_bytes
+        return (2 * self.n_layers * self.n_kv_heads * self.head_dim) * self.kv_bytes * self.kv_scale
 
     def handoff_bytes(self, prompt_len: int) -> float:
         """What prefill hands to decode over the KV link: the prompt's KV."""
@@ -283,10 +289,23 @@ MIXTRAL_8X7B = ModelSpec("Mixtral-8x7B", n_layers=32, d_model=4096, n_heads=32, 
                          n_experts=8, top_k=2)
 LLAMA32_1B = ModelSpec("Llama-3.2-1B", n_layers=16, d_model=2048, n_heads=32, n_kv_heads=8, d_ff=8192, vocab=128256)
 
+# Brief INV-16 (Hugging Face config.json read 2026-12-04). Mixtral-8x22B: 56 layers, d_model 6144, 48 heads, 8 KV heads, expert
+# width 16,384, 8 experts top-2, vocab 32,000, no sliding window (141B parameters, 39B active; mistral.ai/news/mixtral-8x22b).
+MIXTRAL_8X22B = ModelSpec("Mixtral-8x22B", n_layers=56, d_model=6144, n_heads=48, n_kv_heads=8, d_ff=16384, vocab=32000,
+                          n_experts=8, top_k=2)
+# DeepSeek-V3 SHAPE (arXiv:2412.19437; config: 61 layers, d_model 7168, 256 routed experts of width 2,048, top-8, 1 shared, MLA with
+# kv_lora_rank 512 + qk_rope_head_dim 64 = 576 cached values per token per layer, vocab 129,280). APPROXIMATIONS, stated: every
+# layer is an MoE layer (the real model's first 3 are dense); MLA's low-rank attention projections (187M parameters a layer) are
+# written as this class's GQA attention with n_heads = 56 and n_kv_heads = 46 (head_dim 128), which has 187.2M; the KV size is set
+# by kv_scale so that the bytes per token equal 61 x 576 x kv_bytes. Weights are 704B parameters against the real 671B (+5%).
+DEEPSEEK_V3_SHAPE = ModelSpec("DeepSeek-V3-shape", n_layers=61, d_model=7168, n_heads=56, n_kv_heads=46, d_ff=2048, vocab=129280,
+                              n_experts=256, top_k=8, n_shared_experts=1, kv_scale=576 / (2 * 46 * 128))
+
 MODELS = {"llama3-8b": LLAMA3_8B, "llama3-70b": LLAMA3_70B,
           "llama3-8b-ced": LLAMA3_8B_CED, "llama3-70b-ced": LLAMA3_70B_CED,
           "mistral-7b": MISTRAL_7B, "yi-34b": YI_34B, "opt-13b": OPT_13B,
-          "mixtral-8x7b": MIXTRAL_8X7B, "llama3.2-1b": LLAMA32_1B}
+          "mixtral-8x7b": MIXTRAL_8X7B, "llama3.2-1b": LLAMA32_1B,
+          "mixtral-8x22b": MIXTRAL_8X22B, "deepseek-v3-shape": DEEPSEEK_V3_SHAPE}
 
 
 # ──────────────────────────────────────────────────────────── hardware ──
