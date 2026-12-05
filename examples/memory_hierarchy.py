@@ -142,8 +142,33 @@ def check_inv05(path: Path = INV05) -> bool:
     return True
 
 
+# INV-26: capacity-first chips without HBM. Opt-in placements (absent from every earlier job, so every earlier number is unchanged).
+# Unit figures are the author's Hardware System Design Explorer catalogue (DRAMS in index.html, read 5 Dec 2026): LPDDR5X-9600, x16
+# channel, 4 GB, 19.2 GB/s, 1.4 mm2 of PHY, 0.06 W background; DDR5-6400, 64-bit channel, 64 GB (a DIMM), 51.2 GB/s, 5.0 mm2, 2.0 W.
+# Energy per bit: INV-05's LPDDR5 5 pJ/bit (the catalogue's 4 is inside its range 5.0 to 6.6 only at the low end: not used) and the
+# catalogue's 12 pJ/bit for DDR5 (system energy: core, I/O, PHY; INV-05 has no DDR5 row). Cost per GB is an ASSUMPTION in relative
+# units, 0.125 per GB for HBM3e (3.0 per 24 GB stack, as above), 0.031 for LPDDR5X (2.0 per 64 GB, INV-08's pool), 0.025 for DDR5;
+# ``dram_scale`` 0.5 to 2 covers it. A "channel" of the LPDDR variants is x128 (eight x16 units, 32 GB, 153.6 GB/s).
+LP_UNIT = dict(gb=4, bw=19.2e9, pj_bit=INV05_PJ_PER_BIT["lpddr5_bit"], bg_w=0.06, phy_mm2=1.4, rc_gb=2.0 / 64)
+DDR5_UNIT = dict(gb=64, bw=51.2e9, pj_bit=12.0, bg_w=2.0, phy_mm2=5.0, rc_gb=0.025)
+HBM_PHY_ALLOWANCE_MM2 = 4 * 13.0           # the 350 mm2 logic allowance already holds four HBM3e PHYs (catalogue 13 mm2 each): ASSUMPTION
+NOHBM = {"lp2": (LP_UNIT, 16), "lp4": (LP_UNIT, 32), "lp8": (LP_UNIT, 64), "ddr5-8": (DDR5_UNIT, 8), "lp4-sram": (LP_UNIT, 32)}
+
+
+def nohbm_dram(placement: str) -> dict:
+    u, n = NOHBM[placement]
+    return dict(gb=u["gb"] * n, bw=u["bw"] * n, pj_byte=u["pj_bit"] * 8, idle_w=u["bg_w"] * n, rc=u["rc_gb"] * u["gb"] * n,
+                phy_mm2=u["phy_mm2"] * n, units=n)
+
+
+def no_sram(placement: str) -> bool:
+    return placement.startswith("hbm") or (placement in NOHBM and placement != "lp4-sram")
+
+
 # ───────────────────────────────────────────────────────── the device family and its cost ──
 def dram_of(placement: str) -> dict | None:
+    if placement in NOHBM:
+        return nohbm_dram(placement)
     if placement in ("sram+hbm-kv", "sram-cache+hbm", "hbm-1"):
         return HBM_STACK
     if placement == "hbm-4":
@@ -155,7 +180,7 @@ def dram_of(placement: str) -> dict | None:
 
 def make_device(placement: str, sram_gib: float, sram_w_gib: float = SRAM_STATIC_W_PER_GIB) -> Accelerator:
     """One chip of the generic family. ``sram_gib`` is ignored for the placements without SRAM."""
-    s = 0.0 if placement.startswith("hbm") else sram_gib * GiB
+    s = 0.0 if no_sram(placement) else sram_gib * GiB
     d = dram_of(placement)
     dram_b, dram_bw, dram_pj, dram_idle = (d["gb"] * 1e9, d["bw"], d["pj_byte"], d["idle_w"]) if d else (0.0, 1e9, 0.0, 0.0)
     sram_bw = SRAM_BW_PER_GIB * (s / GiB)
@@ -168,10 +193,15 @@ def make_device(placement: str, sram_gib: float, sram_w_gib: float = SRAM_STATIC
                        sram_pj_per_byte=sram_pj, sram_holds_kv=not placement.endswith("-kv") or d is None)
 
 
+def extra_phy_mm2(placement: str) -> float:
+    """INV-26: DRAM PHY area beyond the four-HBM3e PHYs inside the logic allowance (0 for every earlier placement)."""
+    return max(0.0, nohbm_dram(placement)["phy_mm2"] - HBM_PHY_ALLOWANCE_MM2) if placement in NOHBM else 0.0
+
+
 def area_mm2(placement: str, sram_gib: float, node: int = 7, logic_scale: float = 1.0) -> float:
-    s_mb = 0.0 if placement.startswith("hbm") else sram_gib * 1024
+    s_mb = 0.0 if no_sram(placement) else sram_gib * 1024
     mm2_per_mb = 8 * 1024 * 1024 * CELL_UM2[node] / ARRAY_EFF * 1e-6          # um2 -> mm2
-    return LOGIC_MM2[node] * logic_scale + s_mb * mm2_per_mb
+    return LOGIC_MM2[node] * logic_scale + s_mb * mm2_per_mb + extra_phy_mm2(placement)
 
 
 def relative_cost(placement: str, sram_gib: float, node: int = 7, sram_cost_scale: float = 1.0, logic_scale: float = 1.0,
@@ -179,9 +209,9 @@ def relative_cost(placement: str, sram_gib: float, node: int = 7, sram_cost_scal
     """Relative cost per chip (ASSUMPTION): die area x node cost, plus DRAM, plus package. ``sram_cost_scale`` scales the SRAM
     part of the die only (the sensitivity of the winner to the cost of SRAM); ``logic_scale`` scales the logic allowance and ``dram_scale``
     the DRAM cost."""
-    s_mb = 0.0 if placement.startswith("hbm") else sram_gib * 1024
+    s_mb = 0.0 if no_sram(placement) else sram_gib * 1024
     mm2_per_mb = 8 * 1024 * 1024 * CELL_UM2[node] / ARRAY_EFF * 1e-6
-    die = (LOGIC_MM2[node] * logic_scale + s_mb * mm2_per_mb * sram_cost_scale) * NODE_COST[node] / 100 * RC_PER_100MM2
+    die = (LOGIC_MM2[node] * logic_scale + s_mb * mm2_per_mb * sram_cost_scale + extra_phy_mm2(placement)) * NODE_COST[node] / 100 * RC_PER_100MM2
     d = dram_of(placement)
     return die + (d["rc"] * dram_scale if d else 0.0) + RC_PACKAGE
 
@@ -260,6 +290,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
         sram = job["sram_gib"]
         if tp_pp is None:
             raise ValueError(f"over {MAX_CHIPS} chips per instance")
+        if job.get("tp_force") and tp_pp[1] == 1:       # INV-26 (opt-in, absent from every earlier job): more chips than the capacity rule, for bandwidth
+            tp_pp = (max(tp_pp[0], job["tp_force"]), 1)
     tp, pp = tp_pp
     ep = tp if (model.is_moe and tp > 1) else 1
     par = Parallel(tp=tp, pp=pp, ep=ep, expert_imbalance=job.get("imbalance", EXPERT_IMBALANCE) if model.is_moe else 1.0,

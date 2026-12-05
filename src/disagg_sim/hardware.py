@@ -414,7 +414,18 @@ T4 = Accelerator("T4", peak_flops=65 * TB, mem_bw=0.32 * TB, mem_capacity=16 * G
                  pj_per_flop=0.8, pj_per_byte=80.0, native_formats=(("int8", 2.0),), scale_up="pcie4")
 L4 = Accelerator("L4", peak_flops=121 * TB, mem_bw=0.3 * TB, mem_capacity=24 * GB, tdp_w=72.0, idle_w=16.0,
                  pj_per_flop=0.4, pj_per_byte=80.0, native_formats=(("fp8", 2.0), ("int8", 2.0)), scale_up="pcie4")
-SMALL_GPU_PRESETS = {"t4": T4, "l4": L4}
+# Brief INV-26. GB10 (the Grace Blackwell chip of the DGX Spark), ILLUSTRATIVE, Python only. Source: NVIDIA's DGX Spark page
+# (nvidia.com/en-us/products/workstations/dgx-spark, read 5 Dec 2026): 128 GB LPDDR5x coherent unified memory on a 256-bit
+# interface at 273 GB/s; "up to 1 PFLOP FP4" with the footnote "theoretical FP4 TOPS using the sparsity feature"; GB10 TDP 140 W
+# (CPU and GPU), 240 W power supply. ASSUMPTIONS (the page lists no FP8 or BF16 rate): the dense FP4 rate is half the sparse one, 500
+# TFLOP/s, and the formats step by factors of two as on the B200 preset (FP4 = 4 x BF16), giving BF16 125 TFLOP/s dense and FP8 250;
+# static power 25 W (range 15 to 40; the whole SoC idle, not measured); 0.8 pJ per FLOP (the 115 W above static over 125 TFLOP/s,
+# rounded down); 40 pJ per byte for LPDDR5X (INV-05's 5 pJ/bit). The memory is shared with the CPU and the OS, so the usable share
+# (the simulator's ``mem_util``) is the caller's to set. There is no separate host memory: a KV park to "host" is a copy inside the
+# same pool, so the preset is meant for runs that keep KV in place. Not in ``ACCELERATORS`` (which the JavaScript port also has).
+GB10 = Accelerator("GB10 (DGX Spark)", peak_flops=125 * TB, mem_bw=0.273 * TB, mem_capacity=128 * GB, tdp_w=140.0, idle_w=25.0,
+                   pj_per_flop=0.8, pj_per_byte=40.0, native_formats=(("fp8", 2.0), ("fp4", 4.0)), scale_up="pcie4")
+SMALL_GPU_PRESETS = {"t4": T4, "l4": L4, "gb10": GB10}
 
 # Every device the CLI and the sweeps accept. ``ACCELERATORS`` stays the set the JavaScript port also has (a test pins
 # the two equal); the SRAM-heavy ASIC is Python only.
