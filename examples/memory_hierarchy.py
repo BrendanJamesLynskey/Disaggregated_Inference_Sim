@@ -346,7 +346,7 @@ def price_of(rec: dict, node: int | None = None, sram_cost_scale: float = 1.0, *
 
 def score(rec: dict, *, sram_cost_scale: float = 1.0, node: int | None = None, static_scale: float = 1.0,
           overlap: float = 1.0, usd_kwh: float = USD_PER_KWH, u_max: float = U_MAX, logic_scale: float = 1.0,
-          dram_scale: float = 1.0, flat_price: float | None = None) -> dict:
+          dram_scale: float = 1.0, flat_price: float | None = None, extrapolate: bool = True) -> dict:
     """Cost and energy of one run, re-priced (every re-scoring is exact given the run, except the capacity extrapolation).
 
     ``usd_busy``: the simulator's definition, device-seconds the task's steps used, at ``price``; idle capacity not charged.
@@ -355,6 +355,8 @@ def score(rec: dict, *, sram_cost_scale: float = 1.0, node: int | None = None, s
     are the probe's times the smaller of ``u_max / busy_frac`` and ``KV_MAX / kv_peak_frac`` (at most ``SCALE_CAP``), provided the probe
     itself met the target. Little's law then gives tasks per second (sessions over the mean task latency), so the capital cost per
     successful task is the cluster's cost per second over that rate, and the static energy per task its idle power over that rate.
+    ``extrapolate=False`` (INV-19, opt-in; the default is the behaviour above, bit-identical) takes the probe's own concurrency as the
+    capacity (scale 1, no utilisation-law extrapolation): for a probe that is a measured point at the latency target.
     ``static_scale`` scales static power; ``overlap`` is the pipeline-overlap factor (1 = as simulated; ``pp`` = an ideal pipeline that
     overlaps successive steps, a bound, ASSUMPTION): it divides busy time per device.
     """
@@ -369,10 +371,14 @@ def score(rec: dict, *, sram_cost_scale: float = 1.0, node: int | None = None, s
     u, kv = rec["busy_frac"] / overlap, rec["kv_peak_frac"]
     scale = min(SCALE_CAP, u_max / u if u > 0 else SCALE_CAP, KV_MAX / kv if kv > 0 else SCALE_CAP)
     scale = max(scale, 0.0)
+    if not extrapolate:
+        scale = 1.0
     s_cap = conc * scale
     out = {"usd_busy": usd_busy, "price_per_hour": price, "meets_slo": meets, "scale": scale, "limit": (
         "KV" if kv > 0 and KV_MAX / kv < min(SCALE_CAP, u_max / u if u > 0 else SCALE_CAP) else "busy" if u > 0 and u_max / u < SCALE_CAP else "cap"),
         "sessions_at_probe": conc}
+    if not extrapolate:
+        out["limit"] = "measured"
     if meets and s_cap > 0:
         lat = rec["latency_mean"]
         tasks_per_s = s_cap / lat * rec["success_rate"]

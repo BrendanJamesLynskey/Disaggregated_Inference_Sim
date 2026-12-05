@@ -547,6 +547,10 @@ Reading (each figure: method, then caveat):
 
 Assumptions (labelled in the code): the scheduling overhead of a micro-batch is latency, not a stage hold; each micro-batch carries 1/pp of the chunk budget (at least half of that); the running-row limit is lifted in the saturation runs; busy and link fractions are the steady-window means.
 
+## Auditing the capacity probe: why two readings differ and how noisy a cost ratio is (brief INV-19)
+
+`examples/probe_audit.py` re-runs the dense `agent` four-stack cell at 4 to 48 sessions for both KV modes (the 2.75x between INV-08 and INV-15 was one cell sitting 0.6 points under the 90% latency target at 40 sessions, after which the probe fell to 16 sessions; the two probes are the same code), and six cells (INV-15's 70B coding and reasoning anchors at 2% and 50% tool share, the dense `agent` preset, one 8B cell) for five seeds under the old probe and under a new opt-in one. `examples/capacity_bisect.py` brackets the capacity by bisection on the session count (a measured run on each side, no utilisation-law factor; `memory_hierarchy.score(..., extrapolate=False)`); above 40 sessions the arrival rate grows as 3 n / 40 per second so the burst keeps its length. The old probe and `score`'s default are untouched and bit-identical: `tests/test_capacity_bisect_inv19.py` re-checks a SHA-256 of `score` over every cached record of INV-08, INV-15 and INV-16 (fixture `tests/fixtures/inv19_score_golden.json`, computed on origin/main before the change), the 14 INV-02 and 4 INV-08 golden digests and the earlier job identities. 603 recorded runs (588 in `probe_audit_cache.jsonl`, 15 superseded ones in `probe_audit_stale_rate3_cache.jsonl`), 1 to 2 workers, `nice`, 8 GiB cap; `--report` writes `examples/probe_audit.json`. Results: `examples/results.md` section 38 and the Inference Architecture Lab's `results/investigation/inv19_probe_audit.md`.
+
 ## Measured device model and projection (brief INV-07, opt-in)
 
 The default device multiplies datasheet peaks by two constant efficiencies (`flops_eff`, `bw_eff`). With

@@ -1,0 +1,14 @@
+{
+ "memory_hierarchy": {
+  "records": 3615,
+  "sha256": "cbfb230a19c8081293923219c9be32b419e4c65b43c5af9a3e0aa764768ee2e8"
+ },
+ "speed_vs_capacity": {
+  "records": 1998,
+  "sha256": "47e5ee1c398e0013e9469d4ecf8b8876b9ebce9aa1f86668baa7f4449b8e62d2"
+ },
+ "model_churn": {
+  "records": 2445,
+  "sha256": "9321781f0a8786296f94f9db084b407960591d14354f8425a735d9f765625819"
+ }
+}
