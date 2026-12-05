@@ -21,6 +21,17 @@ import usage_mix as um  # noqa: E402
 
 SHA = {"agent_trace_realistic.jsonl": "267d7902eced3bc39fbac073e9e2f2c0b6ae37296dcf4c738f894404abb89412",
        "agent_trace_measured.jsonl": "227842f9d1e1c8c0fc0462af103b2e21a45b252689e5919f8237ceda01538c56"}
+BASE_KEYS = set(AGENT_WORKLOADS)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _restore_registry():
+    """Registering the mixes adds keys to the shared registry; take them out again so other tests see the six presets."""
+    yield
+    for k in set(AGENT_WORKLOADS) - BASE_KEYS:
+        del AGENT_WORKLOADS[k]
+
+
 META = json.loads((DATA / "agent_traces.meta.json").read_text())
 
 
