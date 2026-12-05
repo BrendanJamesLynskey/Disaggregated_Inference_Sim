@@ -152,6 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="draft model: 'mtp' (one extra target layer) or a model with the target's vocabulary")
     g.add_argument("--gamma", type=int, default=3, help="drafted tokens per verify pass")
     g.add_argument("--alpha", type=float, default=0.7, help="acceptance rate per drafted token")
+    g.add_argument("--drafter", choices=["head", "lookup"], default="head",
+                   help="head: a draft model or MTP head (default); lookup: prompt lookup (n-gram), brief INV-22")
+    g.add_argument("--ngram-curve", choices=["power", "linear"], default="power",
+                   help="lookup drafter: acceptance as a power of the share (calibrated) or proportional to it (the bracket below the calibration share)")
+    g.add_argument("--ngram-share", type=float, default=0.0,
+                   help="lookup drafter: share of the context's 4-token windows that repeat an earlier window")
     g.add_argument("--spec-seed", type=int, default=0)
     g = p.add_argument_group("measured device model (brief INV-07; off by default: every number is then unchanged)")
     g.add_argument("--device-model", metavar="fitted:FILE",
@@ -226,7 +232,9 @@ def config_from_args(a) -> SimConfig:
             pools[f"{pool}_parallel"] = Parallel(tp=t or 1, pp=q or 1, ep=a.ep or 1, microbatches=a.microbatches,
                                                  pp_microbatches=a.pp_microbatches or 1,
                                                  expert_imbalance=a.expert_imbalance or 1.0, link=a.scale_up_link)
-    spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed) if a.speculative else None
+    spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed) if a.speculative and a.drafter == "head" else None
+    if a.drafter == "lookup" and a.speculative:
+        spec = Speculative(a.speculative, a.gamma, a.alpha, a.spec_seed, "lookup", a.ngram_share, curve=a.ngram_curve)
     dev, host_link = device_resolver(a)
     return SimConfig(model=model, device=dev(a.device),
                      prefill_device=dev(a.prefill_device) if a.prefill_device else None,

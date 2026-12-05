@@ -167,6 +167,12 @@ def screening_cfg(cfg: SimConfig, job: dict) -> SimConfig:
         cfg = replace(cfg, host_link=replace(cfg.host_link, bandwidth=cfg.host_link.bandwidth * job["host_bw_scale"]))
     if "alpha" in job and cfg.speculative is not None:
         cfg = replace(cfg, speculative=replace(cfg.speculative, alpha=job["alpha"]))
+    if "ngram_share" in job and cfg.speculative is not None:      # brief INV-22: the prompt-lookup drafter's context share
+        cfg = replace(cfg, speculative=replace(cfg.speculative, ngram_share=job["ngram_share"]))
+    if "ngram_curve" in job and cfg.speculative is not None:      # ... the acceptance curve (power or linear)
+        cfg = replace(cfg, speculative=replace(cfg.speculative, curve=job["ngram_curve"]))
+    if "lookup_cost" in job and cfg.speculative is not None:      # ... and its CPU cost, seconds per context token per row
+        cfg = replace(cfg, speculative=replace(cfg.speculative, lookup_s_per_token=job["lookup_cost"]))
     return cfg
 
 

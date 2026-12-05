@@ -41,7 +41,7 @@ import simpy
 from .fitted import effective_step_overhead
 from .hardware import (H100_SXM, LINKS, LLAMA3_70B, MODELS, QUANT_FORMATS, Accelerator, CostModel, KVCompression,
                        LeverStepCost, Link, ModelSpec, Parallel, StepCost)
-from .speculative import Speculative, draw_accepted, seed_state
+from .speculative import Speculative, draw_accepted, draw_accepted_lookup, lookup_rates, seed_state
 from .trace import Tracer
 from .workload import Request
 
@@ -767,7 +767,11 @@ class ScheduledInstance(Instance):
         self.spec = cfg.speculative
         if self.spec is not None:
             self.gamma, self.alpha = self.spec.gamma, self.spec.alpha
-            self.draft_cost = sim.cost_for(self.role, draft=True)
+            self.lookup_on = self.spec.drafter == "lookup"
+            if self.lookup_on:                     # prompt lookup: no draft model, the position rates of the share
+                self.lookup_q = lookup_rates(self.spec.ngram_share, self.gamma, self.spec.curve)
+            else:
+                self.draft_cost = sim.cost_for(self.role, draft=True)
         self.spec_rows = 0                      # verify passes, counted per row
         self.spec_tokens = 0                    # tokens they yielded
         self.policy = cfg.batch_policy
@@ -1241,8 +1245,13 @@ class ScheduledInstance(Instance):
     def spec_cost(self, ctx: int, b: int, chunks):
         """A speculative step: the target's verify pass over ``b`` rows (plus any prefill chunks), the draft's
         prefill of those chunks and its gamma decode passes over the rows, one after another."""
-        g, d = self.gamma, self.draft_cost
+        g = self.gamma
         t = self.cost.step_spec(ctx, b, g + 1, chunks) if b else self.cost.step_mixed(0, 0, chunks)
+        if self.lookup_on:         # prompt lookup (INV-22): the CPU's search of each row's context, nothing on the GPU
+            lt = self.spec.lookup_s_per_token * ctx if b else 0.0
+            return LeverStepCost(t.flops, t.bytes, t.time + lt, t.bound, t.compute_j + t.memory_j, t.compute_j,
+                                 t.memory_j, t.comm_time, t.comm_j, lt)
+        d = self.draft_cost
         parts = []
         if chunks:
             parts.append(d.step_mixed(0, 0, chunks))
@@ -1274,7 +1283,10 @@ class ScheduledInstance(Instance):
         for r in rows:
             if r.rng is None:
                 r.rng = seed_state(seed, r.rid)
-            r.rng, k = draw_accepted(r.rng, a, g)
+            if self.lookup_on:
+                r.rng, k = draw_accepted_lookup(r.rng, self.lookup_q)
+            else:
+                r.rng, k = draw_accepted(r.rng, a, g)
             n = min(k + 1, r.output_len - r.tokens_out)
             self.spec_rows += 1
             self.spec_tokens += n
@@ -1894,11 +1906,19 @@ class Simulation:
                                      "placement, swap preemption or fast_forward")
         sp = cfg.speculative
         if sp is not None:
+            if sp.drafter not in ("head", "lookup"):
+                raise ValueError(f"unknown drafter {sp.drafter!r} (one of head, lookup)")
+            if sp.drafter == "lookup" and not (0.0 <= sp.ngram_share <= 1.0 and sp.lookup_s_per_token >= 0.0):
+                raise ValueError("the lookup drafter needs 0 <= ngram_share <= 1 and lookup_s_per_token >= 0")
+            if sp.drafter == "lookup" and sp.curve not in ("power", "linear"):
+                raise ValueError(f"unknown acceptance curve {sp.curve!r} (one of power, linear)")
             if sp.gamma < 1 or not 0.0 <= sp.alpha <= 1.0:
                 raise ValueError("speculative decoding needs gamma >= 1 and 0 <= alpha <= 1")
-            if sp.draft != "mtp" and sp.draft not in MODELS:
+            if sp.drafter == "lookup":
+                pass                              # no draft model: nothing else to check
+            elif sp.draft != "mtp" and sp.draft not in MODELS:
                 raise ValueError(f"unknown draft model {sp.draft!r} (a MODELS key or 'mtp')")
-            if sp.draft != "mtp" and MODELS[sp.draft].vocab != m.vocab:
+            if sp.drafter == "head" and sp.draft != "mtp" and MODELS[sp.draft].vocab != m.vocab:
                 raise ValueError(f"draft {sp.draft} has a {MODELS[sp.draft].vocab}-token vocabulary, the target "
                                  f"{m.vocab}: speculative decoding needs the same one")
             if any(p is not None and p.pp > 1 for p in (cfg.parallel, cfg.prefill_parallel, cfg.decode_parallel)):
@@ -1908,7 +1928,7 @@ class Simulation:
     def make_draft(cfg: SimConfig) -> tuple[ModelSpec | None, float]:
         """The speculative draft (in the target's storage formats) and the bytes of weights it adds."""
         sp = cfg.speculative
-        if sp is None:
+        if sp is None or sp.drafter == "lookup":
             return None, 0.0
         m = cfg.model
         if sp.draft == "mtp":            # one more layer of the target; embedding and LM head shared

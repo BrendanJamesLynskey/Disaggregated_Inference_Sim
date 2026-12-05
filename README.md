@@ -198,7 +198,7 @@ hot-spot     stage=kv_wait -> kv-link (busy 96%)   busy>90%: decode-0, kv-link
 | `src/disagg_sim/hardware.py` | `ModelSpec`, `Accelerator`, `Link`, `Parallel`, storage formats, KV hand-off compression (`KVCompression`), and the roofline `CostModel` (the only place that knows about time) |
 | `src/disagg_sim/workload.py` | `Request` and all its timestamps; lognormal lengths; Poisson arrivals; sessions with shared prefixes (`chat_sessions`); named workloads (`WORKLOADS`); JSON replay |
 | `src/disagg_sim/sim.py` | SimPy processes for prefill, decode and colocated instances; the KV link as a `simpy.Resource`; routers; `FastDecodeInstance`; `ScheduledInstance` (batching policy, paged KV, preemption, speculative decoding), its pool versions `ScheduledPrefillInstance` / `ScheduledDecodeInstance`, and `PrefixCache` |
-| `src/disagg_sim/speculative.py` | Speculative decoding: Leviathan et al.'s closed forms and the acceptance draws (bit-identical in JS) |
+| `src/disagg_sim/speculative.py` | Speculative decoding: Leviathan et al.'s closed forms and the acceptance draws (bit-identical in JS); the opt-in prompt-lookup (n-gram) drafter of brief INV-22 (acceptance as a function of the repeated-n-gram share, calibrated on one GPU run; Python only) |
 | `src/disagg_sim/metrics.py` | Percentiles, goodput, utilisation, MFU/MBU, stage breakdown, hot-spot attribution, Little's law |
 | `src/disagg_sim/agent_metrics.py` | Per-task metrics of agent sessions: critical-path latency (model / queue / tool), steps, tokens, energy per task, cost per successful task under a retry model |
 | `src/disagg_sim/data/` | The two vendored INV-01 agent traces (`agent_trace_realistic.jsonl`, `agent_trace_measured.jsonl`) and how they were generated (`agent_traces.meta.json`) |
@@ -560,6 +560,27 @@ Brief INV-20 (2026-12-05), rung R4 (simulation; nothing measured). No simulator 
 3. **The break-even value of time is $1.38 to $71 an hour at 70B and $0.97 to $8.90 at 8B: the faster design has the lower total cost for someone waiting at a developer's wage, and not for an unattended agent.** At $0 an hour capacity-first has the lower total in all 39 70B points (the map and the three measured workloads). At a loaded developer cost of $57, $93 and $147 an hour speed-first has the lower total in 38, 39 and 39 of 39 points. INV-17 had $83 to $912 an hour. Rung R4. Caveat: The wage is for someone idle for the whole task. The speed-first cost needs its cluster kept full. Tool time is the same on both designs, so v* rises with tool share, from $1.38 to $5.94 at 2% to $3.64 to $71 at 90%.
 
 Run notes: brackets run in 2 worker processes (`nice`, `systemd-run MemoryMax=8G`, load gate); a first pass with a ceiling of 2,560 sessions left 14 speed-first brackets open; a re-run of those with a ceiling of 10,240 sessions in two workers was killed by the 8 GB cap after 4 closed, and one more (the nearest to parity) was re-run with one worker. Nine brackets stay open (upper-bound ratios of 3.2x or more) and are flagged in the JSON. The earlier records stay in `corrected_map_brackets.jsonl`; the later line of a key replaces the earlier in the report. Tests: `tests/test_corrected_map_inv20.py`. Write-up and correction of INV-15, INV-16 and INV-17: `Inference_Architecture_Lab/results/investigation/inv20_corrected_crossover.md`.
+
+## Prompt-lookup (n-gram) drafter (brief INV-22, opt-in)
+
+Brief INV-22 (2026-12-05), rung R4 (simulation), calibrated on one measured GPU run (Colab L4, 4 Dec 2026, one repeat). `Speculative(drafter="lookup")` (`--drafter lookup --ngram-share S
+[--ngram-curve power|linear]`, `src/disagg_sim/speculative.py`) models vLLM's `ngram` method (prompt lookup: the last 2 to 4 tokens are searched for earlier in the request's own text, the tokens that
+followed are the draft, the target verifies them in one pass; CPU only, no draft model): no draft compute, no draft weights, no draft KV; a CPU search of `lookup_s_per_token` seconds
+(default 1e-8, an assumption) per context token per row per step added to the step; acceptance by the repeated-4-gram share `ngram_share` of the context, `q_j(s) = s ** theta_j` (the chance that at
+least j drafted tokens are accepted, one draw per step, positions nested), the exponents fitted to the L4 run's server log (pooled per-position acceptance 0.809, 0.615, 0.540, 0.504) and the share of
+that run's prompts (0.3658); `curve="linear"` is the proportional bracket through the same point. `drafter="head"` (the default) is the earlier model and every earlier number is bit-identical
+(the golden digests of INV-02, INV-06, INV-07, INV-08 and INV-10 and `tests/test_ngram_drafter_inv22.py`).
+
+`examples/ngram_drafter.py` (252 runs, seed 1, 2 workers, about 8 minutes) runs the speculative lever with both drafters on INV-06's twelve cells (8B and 70B, H100, B200 and the SRAM chip,
+`agent` and `agent-measured`): the head, the lookup at six shares on both curves, its CPU cost at a tenth and ten times, and both drafters on top of the four other levers -> `examples/ngram_drafter.json`,
+results section 40 and the Inference Architecture Lab's `results/investigation/inv22_ngram_drafter.md` (the L4 check, the tables and the prediction for the next GPU run).
+
+Reading (each figure: method, then caveat). (1) On the datasheet L4 preset the lookup gives -30.6% and -23.9% energy per task at 2 and 8 concurrent sessions
+against the measured -33.1% and -25.1% and the committed head prediction's +6.6% and +10.1%; this is a consistency check (the acceptance comes from the same run),
+and speed is overstated at 8 concurrent sessions (tokens/s/user +206% against +127%). (2) At a share of 0.26 the lookup changes energy per task by -25.6% to -9.7% (calibrated curve)
+or -24.0% to -8.2% (proportional curve), the head by -24.0% to -3.3%; it is ahead of the head in 12 and 11 of 12 cells, and costs energy in every cell when nothing repeats
+(+2.0% to +11.8%). No share was measured on any agent trace, so it is an axis. (3) The CPU search cost decides the outcome on the fastest chip: at ten times the assumed cost the lookup costs energy
+in 2 of 12 cells. Caveats: one run fixes the acceptance at one share (neither curve is tested at another); one seed; every row verifies gamma + 1 positions even without a match.
 
 ## Measured device model and projection (brief INV-07, opt-in)
 

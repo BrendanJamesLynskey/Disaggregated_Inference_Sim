@@ -183,7 +183,7 @@ def scheduler_report(res: SimResult) -> dict:
                                if busy else 0.0}
     sp = cfg.speculative
     if sp is not None:
-        from .speculative import expected_tokens
+        from .speculative import expected_tokens, lookup_expected_tokens
         rows = sum(i.spec_rows for i in insts)
         toks = sum(i.spec_tokens for i in insts)
         dt = 0.0
@@ -193,6 +193,9 @@ def scheduler_report(res: SimResult) -> dict:
                               "tokens_per_verify": toks / rows if rows else math.nan,
                               "closed_form": expected_tokens(sp.alpha, sp.gamma),
                               "draft_time_frac": dt / busy if busy else 0.0}
+        if sp.drafter == "lookup":          # INV-22: a prompt-lookup drafter (the keys above stay; alpha is not used)
+            out["speculative"].update(drafter="lookup", ngram_share=sp.ngram_share,
+                                      closed_form=lookup_expected_tokens(sp.ngram_share, sp.gamma, sp.curve), curve=sp.curve)
     return out
 
 
@@ -340,7 +343,9 @@ def format_report(m: dict) -> str:
         lines.append(line)
         if "speculative" in s:
             c = s["speculative"]
-            lines.append(f"speculative  {c['draft']} draft, gamma {c['gamma']}, alpha {c['alpha']}: "
+            who = (f"prompt lookup, share {c['ngram_share']}" if c.get("drafter") == "lookup"
+                   else f"{c['draft']} draft, alpha {c['alpha']}")
+            lines.append(f"speculative  {who}, gamma {c['gamma']}: "
                          f"{c['tokens_per_verify']:.2f} tokens per verify (closed form {c['closed_form']:.2f}), "
                          f"draft {100 * c['draft_time_frac']:.0f}% of busy time")
         if "tool_wait_kv" in s:
