@@ -66,6 +66,16 @@ for _v in VARIANTS:
 N_MAX = {"speed": 1280}
 
 
+# Llama-3-70B with FP8 weights (``weights_fp8`` for the chip count and ``weight_fmt`` fp8 for the simulation: weights at 1 byte and FP8 compute, W8A8), the fairest attempt to make a no-HBM chip meet the 30 ms target:
+# the two LPDDR variants with the most bandwidth per chip at tensor-parallel 8, the HBM capacity-first chip and the two GPUs (kv as INV-25), the
+# last three at the chips the BF16 capacity rule gives them (3, 4 and 2 per instance: only the bytes read per token change).
+FP8_70B = {"hbm-4-fp8": dict(DESIGNS["hbm-4"], weights_fp8=True, weight_fmt="fp8", tp_force=3), "lp4-tp8-fp8": dict(DESIGNS["lp4-tp8"], weights_fp8=True, weight_fmt="fp8"),
+           "lp8-tp8-fp8": dict(DESIGNS["lp8-tp8"], weights_fp8=True, weight_fmt="fp8"),
+           "h100-fp8": dict(placement="h100", sram_gib=0.0, kv="park-host", weights_fp8=True, weight_fmt="fp8", tp_force=4),
+           "b200-fp8": dict(placement="b200", sram_gib=0.0, kv="park-host", weights_fp8=True, weight_fmt="fp8", tp_force=2)}
+DESIGNS.update(FP8_70B)
+
+
 def say(msg: str) -> None:
     with open(PROGRESS, "a") as f:
         f.write(f"{time.strftime('%F %T')} {msg}\n")
@@ -138,6 +148,7 @@ def cells() -> list[tuple]:
         for wl in WL:
             out += [(size, d, wl) for d in ORDER]
             out += [(size, f"{v}-tp{tp}", wl) for v in VARIANTS for tp in FORCED[size]]
+    out += [("70b", d, wl) for d in FP8_70B for wl in WL]
     out += [("8b", "speed", wl) for wl in WL]
     return out
 
@@ -199,7 +210,8 @@ def binding(b: dict) -> dict | None:
         return None
     best = max(ok, key=ok.get)
     regain = [names[k] for k, g in ok.items() if g >= mh.SLO_TARGET]
-    return {"miss_slo": base, "with": {names[k]: g for k, g in gains.items()}, "named": names[best], "largest_gain_points": 100 * (ok[best] - base),
+    gain = 100 * (ok[best] - base)
+    return {"miss_slo": base, "with": {names[k]: g for k, g in gains.items()}, "named": names[best] if gain > 0 else None, "largest_gain_points": gain,
             "regain_target": regain}
 
 
@@ -211,7 +223,7 @@ def report() -> None:
     rows = []
     for size in SIZES:
         for wl in WL:
-            for d in ORDER + [f"{v}-tp{tp}" for v in VARIANTS for tp in FORCED[size]] + ["speed", "h100", "b200"]:
+            for d in ORDER + [f"{v}-tp{tp}" for v in VARIANTS for tp in FORCED[size]] + (list(FP8_70B) if size == "70b" else []) + ["speed", "h100", "b200"]:
                 r = {"size": size, "workload": wl, "design": d}
                 b = mine.get(key_of(size, d, wl))
                 if d in ("h100", "b200"):
@@ -230,7 +242,7 @@ def report() -> None:
                                  task_latency_p50_s=c.get("light_latency_p50_s"))
                 elif b:
                     r.update(source="INV-26 bracket", status=b["status"], lo=b["lo"], hi=b["hi"], runs=b["runs"], cost=cost_of(b["record"]),
-                             task_latency_p50_s=(b.get("light") or {}).get("latency_p50"), binding=binding(b))
+                             task_latency_p50_s=(b.get("light") or {}).get("latency_p50"), light_tok_s_user=(b.get("light") or {}).get("tok_s_user_p50"), binding=binding(b))
                     if d == "hbm-4" and size == "70b":                       # INV-20's own bracket, for the check
                         c = cm.get(f"70B `{WL[wl]}` preset|1|capacity")
                         if c:

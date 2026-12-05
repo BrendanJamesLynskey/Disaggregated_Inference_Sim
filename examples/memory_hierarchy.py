@@ -283,6 +283,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
                 break
         if tp_pp is None:
             raise ValueError("no tp up to 8 holds the weights")
+        if job.get("tp_force"):                         # INV-26 (opt-in, absent from every earlier job): the chips of the BF16 rule when the weights shrink
+            tp_pp = (max(tp_pp[0], job["tp_force"]), 1)
         sram = 0.0
     else:
         dev = make_device(placement, job["sram_gib"], job.get("sram_w", SRAM_STATIC_W_PER_GIB))
@@ -313,6 +315,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
                     max_num_batched_tokens=8192, ttft_slo=w.ttft_slo, tpot_slo=w.tpot_slo, sample_dt=SAMPLE_DT,
                     tool_wait_estimate=mean_wait(preset) * job.get("wait_scale", 1.0), host_link=host, parallel=par)
     cfg = replace(cfg, **over)
+    if job.get("weight_fmt"):                           # INV-26 (opt-in, absent from every earlier job): weights and compute in this format (W8A8 for "fp8")
+        cfg = replace(cfg, weight_format=job["weight_fmt"], compute_format=job["weight_fmt"])
     if "max_batch" in job:                              # INV-18: the running-row limit of an instance (default 256)
         cfg = replace(cfg, max_decode_batch=job["max_batch"])
     return cfg, dict(tp=tp, pp=pp, ep=ep, chips_per_instance=n_chips, sram_gib=sram, node=job.get("node", 7))

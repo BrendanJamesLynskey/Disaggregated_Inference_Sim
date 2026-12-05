@@ -690,6 +690,10 @@ The tools and methods this repository measures with are explained, with their ov
 * [Perfetto traces](https://brendanjameslynskey.github.io/LLM_Hub_Inference_Simulators/#g-perfetto)
 * [calibrating power coefficients with DCGM](https://brendanjameslynskey.github.io/SimEng_12_Measurement_Tools_and_Methods/#card-dcgm)
 
+## Capacity-first without HBM, and a GB10 preset (brief INV-26)
+
+Rung R4 (simulation; nothing measured). Additive and opt-in: every earlier job and number is unchanged (the bit-identical tests and a re-simulated cached run in `tests/test_memory_without_hbm_inv26.py` pin it). `hardware.GB10` is a Python-only device preset for the DGX Spark's GB10 from NVIDIA's public figures (128 GB LPDDR5x unified at 273 GB/s, 140 W TDP); its BF16 and FP8 rates (125 and 250 TFLOP/s dense) and 25 W of static power are marked assumptions, since the page lists only "up to 1 PFLOP FP4" with sparsity. `memory_hierarchy.NOHBM` adds placements for a chip without HBM, built from the Hardware System Design Explorer catalogue's units: `lp2`, `lp4`, `lp8` (LPDDR5X-9600, x128 channels of 32 GB and 153.6 GB/s), `ddr5-8` (eight DDR5-6400 channels) and `lp4-sram` (1 GiB SRAM in front of `lp4`, the static two-level placement); DRAM PHY area beyond four HBM3e PHYs is added to the die. Opt-in job fields: `tp_force` (more chips per instance than the capacity rule, to buy bandwidth) and `weight_fmt` (weights and compute in a format, W8A8 for `fp8`). `examples/memory_without_hbm.py` brackets every variant (INV-19's probe), against the HBM capacity-first chip, the speed-first chip and the GPUs, for Llama-3-70B and 8B on the `agent-measured` and `agent-public` workloads, with INV-25's doubling test: `python examples/memory_without_hbm.py --plan | --wait | --report` -> `memory_without_hbm.json`. Tests: `tests/test_memory_without_hbm_inv26.py`. Write-up: `Inference_Architecture_Lab/results/investigation/inv26_memory_without_hbm.md`.
+
 ## Part of
 
 The [LLM Inference Simulators](https://github.com/BrendanJamesLynskey/LLM_Hub_Inference_Simulators)
