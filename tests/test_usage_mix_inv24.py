@@ -116,7 +116,7 @@ def test_mix_build_is_deterministic_and_register_is_idempotent():
 def test_bracket_plan_is_complete_and_unique():
     t = um.bracket_tasks()
     keys = [um.key_of(*x) for x in t]
-    assert len(keys) == len(set(keys)) == 42
+    assert len(keys) == len(set(keys)) == 44
     assert {x[0] for x in t} >= {um.INT, um.UNA, um.SUB, um.AUTHOR, "mix-today", "mix-calls"}
     assert sum(1 for x in t if x[0] in um.TIMED and x[1] == "70b") == 2 * 2 * 2          # two presets, two seeds, two designs
     assert sum(1 for x in t if x[1] == "8b") == 6

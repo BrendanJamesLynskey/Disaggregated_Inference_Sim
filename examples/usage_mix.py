@@ -267,7 +267,7 @@ def bracket_tasks() -> list[tuple]:
     out += [(AUTHOR, "70b", seed, d) for seed in SEEDS_70B for d in cm.DESIGNS]   # the same light run as the others (the bracket is INV-20's, cached)
     for mix in ("mix-today", "mix-unatt80", "mix-int80", "mix-calls", "mix-today-sub", "mix-unatt80-sub", "mix-int80-sub"):
         out += [(mix, "70b", 1, d) for d in cm.DESIGNS]
-    for mix in ("mix-calls", "mix-int80"):            # the mixes whose cold first calls are a large share of the calls: the first-call reading too
+    for mix in ("mix-calls", "mix-int80", "mix-int80-sub"):            # the mixes whose cold first calls are a large share of the calls: the first-call reading too
         out += [(mix + F10, "70b", 1, d) for d in cm.DESIGNS]
     return out
 
@@ -291,6 +291,7 @@ def run_bracket(arg: tuple) -> dict:
            "light_tok_s_user_p50": light.get("tok_s_user_p50"), "simulated": run.n_sim, "seconds": round(time.time() - t0, 1), **cm.summarise(res)}
     r = res["record"]
     if r is not None:
+        rec["window"] = r.get("window")
         rec["tool_share_at_probe"] = r.get("tool_wait_frac")
         rec["busy_frac"] = r.get("busy_frac")
         rec["extra24"] = r.get("extra24")
@@ -366,6 +367,70 @@ def run_brackets(workers: int, wait: bool, only: list[str] | None = None) -> Non
     say("brackets", f"batch finished in {(time.time() - t0) / 60:.0f} min", n, len(todo))
 
 
+STEADY = HERE / "usage_mix_steady.jsonl"
+STEADY_N = 200
+
+
+def run_steady_task(arg: tuple) -> dict:
+    """A check on a capacity-first bracket whose probe fell back to a whole-run window (a short burst of sessions: the sessions in progress averaged
+    over the whole run, including the tail of the slowest session, understates the load held at the target). Sessions arrive as a Poisson process
+    at a constant rate (200 sessions, ``stage`` 5 jobs of the same configuration); the rate is doubled from 0.005 a second while 90% of calls meet
+    the target, then bisected four times; the capacity is the sessions in progress of the largest passing rate and the cost is ``score(extrapolate=False)``."""
+    preset, size, seed, wait = arg
+    cell = cell_of(preset, size)
+    base = pa.base_of(cell, "capacity", {"preset": preset}, seed)
+    runs = []
+
+    def at(rate):
+        if wait:
+            agentic.wait_for_room(6 * 3600, lambda m: None, [])
+        _, r = measure_ext(dict(base, rate=round(rate, 6), n=STEADY_N, stage=5))
+        runs.append({"rate": round(rate, 6), "slo": r.get("slo_attainment"), "in_progress": r.get("concurrent_sessions"), "window": r.get("window")})
+        return r
+
+    t0 = time.time()
+    rate, lo, hi, best = 0.005, None, None, None
+    while rate <= 2.0:
+        r = at(rate)
+        if cb.meets(r):
+            lo, best, rate = rate, r, rate * 2
+        else:
+            hi = rate
+            break
+    if lo is not None and hi is not None:
+        for _ in range(4):
+            mid = math.sqrt(lo * hi)
+            r = at(mid)
+            if cb.meets(r):
+                lo, best = mid, r
+            else:
+                hi = mid
+    out = {"key": key_of(preset, size, seed, "capacity"), "n": STEADY_N, "runs": runs, "rate_pass": lo, "rate_fail": hi, "seconds": round(time.time() - t0, 1)}
+    if best is not None:
+        sc_ = mh.score(best, extrapolate=False)
+        out.update(sessions_in_progress=best.get("concurrent_sessions"), usd_per_task=sc_.get("usd_total") if sc_["meets_slo"] else None,
+                   window=best.get("window"), busy_frac=best.get("busy_frac"), kv_peak_frac=best.get("kv_peak_frac"), extra24=best.get("extra24"))
+    cm._append(STEADY, out)
+    return out
+
+
+def run_steady(workers: int, wait: bool) -> None:
+    done = {}
+    if STEADY.exists():
+        for line in STEADY.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                done[r["key"]] = r
+    todo = [r for r in load_brackets().values() if r["design"] == "capacity" and r["status"] == "bracketed" and r.get("window") == "whole run"
+            and r["preset"] != AUTHOR and "ttft6" not in r["key"] and r["key"] not in done]
+    say("steady", f"{len(todo)} capacity-first brackets with a whole-run window to re-check at steady arrival rates", 0, len(todo))
+    n = 0
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(run_steady_task, [(t["preset"], t["size"], t["seed"], wait) for t in todo]):
+            n += 1
+            say("steady", f"{r['key']}: rate {r['rate_pass']} passes, {r.get('sessions_in_progress') or 0:.1f} in progress, ${r.get('usd_per_task') or 0:.4f} a task, {len(r['runs'])} runs", n, len(todo))
+
+
 def run_kv_task(arg: tuple) -> dict:
     """Re-simulate the capacity-point run of one finished bracket to record the KV the sessions hold (``extra24.kv_demand``); timing is unchanged."""
     rec, wait = arg
@@ -387,7 +452,7 @@ def run_kv(workers: int, wait: bool) -> None:
             if line.strip():
                 r = json.loads(line)
                 done[r["key"]] = r
-    todo = [r for r in load_brackets().values() if r["status"] == "bracketed" and r["key"] not in done and "kv_demand" not in (r.get("extra24") or {})]
+    todo = [r for r in load_brackets().values() if r["status"] == "bracketed" and r["preset"] != AUTHOR and r["key"] not in done and "kv_demand" not in (r.get("extra24") or {})]
     say("kv", f"{len(todo)} capacity-point runs to re-simulate for the KV the sessions hold", 0, len(todo))
     n = 0
     with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -466,6 +531,16 @@ def mix_info() -> dict:
     return out
 
 
+def load_steady() -> list:
+    out = {}
+    if STEADY.exists():
+        for line in STEADY.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                out[r["key"]] = r
+    return list(out.values())
+
+
 def merge_kv(done: dict) -> dict:
     """Bracket records with the KV-demand fields of the ``kv`` phase added to ``extra24`` where the bracket's own run did not record them."""
     if KV.exists():
@@ -484,7 +559,7 @@ def build() -> dict:
                     "designs": sv.DESIGNS, "stack": mh.STACK, "seeds_70b": SEEDS_70B, "light": {"n": LIGHT_N, "rate": LIGHT_RATE, "calls_per_s": LIGHT_CALLS_PER_S},
                     "tracelab": TRACELAB, "mix_len": MIX_LEN, "runs_in_cache": len(cache), "n_brackets": len(done),
                     "n_not_bracketed": sum(1 for r in done.values() if r["status"] != "bracketed")},
-           "s6": s6_report(cache), "mixes": mix_info(), "brackets": list(merge_kv(done).values())}
+           "s6": s6_report(cache), "mixes": mix_info(), "brackets": list(merge_kv(done).values()), "steady_checks": load_steady()}
     # INV-20's brackets for the author's interactive preset (summaries; same job identity)
     inv20 = cm.load_brackets()
     out["inv20_author_interactive"] = [r for k, r in inv20.items() if r.get("preset") == AUTHOR]
@@ -494,7 +569,7 @@ def build() -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", default="", choices=["", "s6", "brackets", "kv"])
+    ap.add_argument("--phase", default="", choices=["", "s6", "brackets", "kv", "steady"])
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--only", default="", help="comma list of presets (brackets) or presets (s6)")
@@ -514,6 +589,8 @@ def main() -> None:
         run_brackets(min(a.workers, 2), a.wait, only)
     elif a.phase == "kv":
         run_kv(min(a.workers, 2), a.wait)
+    elif a.phase == "steady":
+        run_steady(min(a.workers, 2), a.wait)
 
 
 if __name__ == "__main__":
