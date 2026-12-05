@@ -419,7 +419,8 @@ L4 = Accelerator("L4", peak_flops=121 * TB, mem_bw=0.3 * TB, mem_capacity=24 * G
 # interface at 273 GB/s; "up to 1 PFLOP FP4" with the footnote "theoretical FP4 TOPS using the sparsity feature"; GB10 TDP 140 W
 # (CPU and GPU), 240 W power supply. ASSUMPTIONS (the page lists no FP8 or BF16 rate): the dense FP4 rate is half the sparse one, 500
 # TFLOP/s, and the formats step by factors of two as on the B200 preset (FP4 = 4 x BF16), giving BF16 125 TFLOP/s dense and FP8 250;
-# static power 25 W (range 15 to 40; the whole SoC idle, not measured); 0.8 pJ per FLOP (the 115 W above static over 125 TFLOP/s,
+# static power 25 W for the whole SoC (range 15 to 40; not measured: a smoke check on a rented Spark, 5 Dec 2026, read only the GPU domain, about 3.9 W
+# at idle, with no energy counter and no box sensor; the box idle of about 40 W is the host's published figure); 0.8 pJ per FLOP (the 115 W above static over 125 TFLOP/s,
 # rounded down); 40 pJ per byte for LPDDR5X (INV-05's 5 pJ/bit). The memory is shared with the CPU and the OS, so the usable share
 # (the simulator's ``mem_util``) is the caller's to set. There is no separate host memory: a KV park to "host" is a copy inside the
 # same pool, so the preset is meant for runs that keep KV in place. Not in ``ACCELERATORS`` (which the JavaScript port also has).
