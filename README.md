@@ -589,6 +589,9 @@ and speed is overstated at 8 concurrent sessions (tokens/s/user +206% against +1
 or -24.0% to -8.2% (proportional curve), the head by -24.0% to -3.3%; it is ahead of the head in 12 and 11 of 12 cells, and costs energy in every cell when nothing repeats
 (+2.0% to +11.8%). No share was measured on any agent trace, so it is an axis. (3) The CPU search cost decides the outcome on the fastest chip: at ten times the assumed cost the lookup costs energy
 in 2 of 12 cells. Caveats: one run fixes the acceptance at one share (neither curve is tested at another); one seed; every row verifies gamma + 1 positions even without a match.
+## The coding corner under two pipeline models and other model shapes (brief INV-21)
+
+Brief INV-21 (2026-12-05), rung R4 (simulation; nothing measured). No simulator code changed: `examples/coding_corner.py` brackets the speed-first design under INV-18's per-stage pipeline (`--pipeline stages`) at the 70B coding shape (309 to 1) and the 99 to 1 shape, six tool shares, seeds 1 and 2 (24 brackets), the Mixtral-8x22B and DeepSeek-V3 shapes at both shapes and three tool shares (seed 1, 24 brackets), and INV-16's KV ladder with a ceiling of 10,240 sessions. `python examples/coding_corner.py --phase stages | shapes | ladder --wait` then `--report` (writes `examples/coding_corner.json`). Results: per-stage 2.1x to 6.5x the capacity-first cost in the coding column against 1.3x to 1.7x in the map's model; no crossover; the closed KV ladder 1.3x to 1.7x. Section 42 of `examples/results.md`; tests `tests/test_coding_corner_inv21.py`; write-up in `Inference_Architecture_Lab/results/investigation/inv21_coding_corner.md`.
 
 ## Measured device model and projection (brief INV-07, opt-in)
 
