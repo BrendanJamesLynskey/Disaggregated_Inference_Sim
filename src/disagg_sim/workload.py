@@ -436,4 +436,28 @@ AGENT_WORKLOADS = {w.key: w for w in (
                   "`interactive` duration mixture (one author's tool durations, an assumption here), and `max_context` is 131,072 "
                   "(Llama-3.1 context, as for `agent-measured`; the fit has none). No sub-agents (the datasets have none). "
                   "Same SLOs as `agent` (assumptions)."),
+    AgentPreset(
+        "agent-timed-public-interactive", "Agent (TraceLab, Claude Code, interactive)", "agent_trace_timed_interactive.jsonl",
+        ttft_slo=2.0, tpot_slo=0.03,
+        rationale="Brief INV-24. The same generator driven by the `agent-timed-public-interactive` block of "
+                  "results/investigation/inv23_timed_public_traces.json (INV-23: TraceLab, 52 users, Claude Code sessions with 3 or more typed "
+                  "messages, 1,273 sessions, 232,699 model calls). Tool waits are the dataset's own timings: each wait is drawn from the "
+                  "observed quantiles (median 155 ms, p90 12.9 s, p99 233 s, mean 12.3 s), because a lognormal cannot hold that shape; "
+                  "the mean new input per later step is the observed 12,097 tokens (the fit's sigma is above 2). `max_context` 131,072 "
+                  "(a stated choice, as for the other presets; TraceLab contexts reach 200,000). Same SLOs as `agent` (assumptions)."),
+    AgentPreset(
+        "agent-timed-public-unattended", "Agent (TraceLab, Claude Code, unattended, 50+ steps)", "agent_trace_timed_unattended.jsonl",
+        ttft_slo=2.0, tpot_slo=0.03,
+        rationale="Brief INV-24. As `agent-timed-public-interactive`, from the `agent-timed-public-unattended` block (232 sessions with fewer than "
+                  "3 typed messages and 50 or more steps, 25,400 model calls): observed tool-wait quantiles (median 56 ms, p90 4.2 s, "
+                  "p99 166 s, mean 7.5 s), mean long output the observed 1,245 tokens. The unattended rule (under 3 typed messages) cannot tell "
+                  "sub-agent files, headless runs and short tasks apart. `max_context` 131,072. Same SLOs as `agent` (assumptions)."),
+    AgentPreset(
+        "agent-measured-subagent", "Agent (measured trace statistics, sub-agent class)", "agent_trace_measured_subagent.jsonl",
+        ttft_slo=2.0, tpot_slo=0.03,
+        rationale="Brief INV-24. The same generator driven by the `subagent` class of results/investigation/inv03_trace_stats.json (INV-03: "
+                  "one author's sub-agent sessions, 783 sessions, 91,274 model calls) with its tool waits drawn from the observed quantiles "
+                  "(median 0.87 s, p90 170 s, mean 36 s; an 84% tool share of task time in the author's traces). One author, one provider: "
+                  "the heavy-tail bracket for the unattended class. `max_context` 131,072 ends a session after about 24 steps (the class "
+                  "averages 116). Same SLOs as `agent` (assumptions)."),
 )}

@@ -26,7 +26,7 @@ def test_earlier_trace_files_are_byte_identical(fname):
 
 
 def test_registry_is_unchanged():
-    assert list(AGENT_WORKLOADS) == ["agent", "agent-measured", "agent-public"]
+    assert list(AGENT_WORKLOADS)[:3] == ["agent", "agent-measured", "agent-public"]   # INV-24 appended three presets
 
 
 def test_generator_is_deterministic():

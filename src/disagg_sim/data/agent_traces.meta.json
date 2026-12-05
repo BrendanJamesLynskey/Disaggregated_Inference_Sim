@@ -21,7 +21,7 @@
    "input_to_output": 107.8
   }
  },
- "caveat": "agent_trace_measured: one author's sessions on one provider; agent_trace_public: benchmark-task trajectories, tool waits borrowed from the measured author",
+ "caveat": "agent_trace_measured: one author's sessions on one provider; agent_trace_public: benchmark-task trajectories, tool waits borrowed from the measured author; INV-24: agent_trace_timed_*: TraceLab (52 users, Claude Code) observed statistics, waits drawn from the observed quantiles; agent_trace_measured_subagent: the author's sub-agent class",
  "agent_trace_public.jsonl": {
   "command": "generate(replace(TraceParams(), **fit_params['agent_public']['params'] minus prefix_reuse_share_later_steps, short_out as a tuple, max_context=131072, fanout_steps=8, fanout_width=1, wait_median_ms=1116.0, wait_sigma=1.78), 48 tasks, seed 1); Inference_Architecture_Lab model/agent_traces.py at 1158bc2, results/investigation/inv11_public_traces.json at 3914b86",
   "assumptions": "The fit has no wait_median_ms, wait_sigma or max_context (no timestamps, no context-limit record). wait_median_ms 1116.0 and wait_sigma 1.78 are the median and log-sigma of INV-09's fitted `interactive` tool-duration mixture (category call shares x per-category lognormals, 200,000 draws, seed 1), borrowed from one author's sessions; max_context 131072 (Llama-3.1 context, as for the measured preset); fanout_prob is 0.0 in the fit so fanout_width (1) and fanout_steps (8) are unused; tool_def_tokens 0 because the tool schemas are not in the public text (system_tokens 1119 is the system message only); prefix_reuse_share_later_steps (0.969) has no generator parameter, the generator's own reuse is the previous step's whole context.",
@@ -31,6 +31,66 @@
    "input_tokens_total": 34296148,
    "output_tokens_total": 398396,
    "input_to_output": 86.1
+  }
+ },
+ "agent_trace_measured_subagent.jsonl": {
+  "changes": "waits drawn from the observed quantiles of classes.subagent.tool_wait_s (mean 36.0 s); the other fields as INV-03 fitted them",
+  "command": "Inference_Architecture_Lab scripts/inv24_presets.py: python3 scripts/inv24_presets.py (generate, 40 tasks, seed 1, then waits drawn from the observed quantiles, seed 1001)",
+  "max_context": 131072,
+  "preset": "agent-measured-subagent",
+  "source": "inv03_trace_stats.json fit_params.subagent",
+  "stats": {
+   "input_to_output": 81.1,
+   "input_tokens_total": 83469240,
+   "output_tokens_total": 1028716,
+   "parent_tasks": 40,
+   "steps": 981,
+   "tasks": 41,
+   "wait_knots_mean_ms": 35995.0,
+   "wait_max_ms": 1239259.3,
+   "wait_mean_ms": 36231.3,
+   "wait_median_ms": 1182.894,
+   "wait_target_mean_ms": 35995.0
+  }
+ },
+ "agent_trace_timed_interactive.jsonl": {
+  "changes": "growth_mean = observed mean 12,096.9 (fit sigma 2.221 is above 2); waits drawn from the observed quantiles",
+  "command": "Inference_Architecture_Lab scripts/inv24_presets.py: python3 scripts/inv24_presets.py (generate, 240 tasks, seed 1, then waits drawn from the observed quantiles, seed 1001)",
+  "max_context": 131072,
+  "preset": "agent-timed-public-interactive",
+  "source": "inv23_timed_public_traces.json presets.agent-timed-public-interactive",
+  "stats": {
+   "input_to_output": 40.5,
+   "input_tokens_total": 53614278,
+   "output_tokens_total": 1325125,
+   "parent_tasks": 240,
+   "steps": 1157,
+   "tasks": 246,
+   "wait_knots_mean_ms": 12289.7,
+   "wait_max_ms": 953431.7,
+   "wait_mean_ms": 11130.2,
+   "wait_median_ms": 213.269,
+   "wait_target_mean_ms": 12289.7
+  }
+ },
+ "agent_trace_timed_unattended.jsonl": {
+  "changes": "long_out_mean = observed mean 1,245.1 (fit sigma 2.638 is above 2); waits drawn from the observed quantiles",
+  "command": "Inference_Architecture_Lab scripts/inv24_presets.py: python3 scripts/inv24_presets.py (generate, 40 tasks, seed 1, then waits drawn from the observed quantiles, seed 1001)",
+  "max_context": 131072,
+  "preset": "agent-timed-public-unattended",
+  "source": "inv23_timed_public_traces.json presets.agent-timed-public-unattended",
+  "stats": {
+   "input_to_output": 145.0,
+   "input_tokens_total": 152233350,
+   "output_tokens_total": 1049658,
+   "parent_tasks": 40,
+   "steps": 2311,
+   "tasks": 43,
+   "wait_knots_mean_ms": 7471.9,
+   "wait_max_ms": 804784.5,
+   "wait_mean_ms": 7064.7,
+   "wait_median_ms": 59.485,
+   "wait_target_mean_ms": 7471.9
   }
  }
 }

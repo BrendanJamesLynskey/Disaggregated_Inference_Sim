@@ -33,7 +33,7 @@ def test_earlier_trace_files_are_byte_identical(fname):
 
 
 def test_registry_keeps_the_earlier_presets_unchanged():
-    assert list(AGENT_WORKLOADS) == ["agent", "agent-measured", "agent-public"]
+    assert list(AGENT_WORKLOADS)[:3] == ["agent", "agent-measured", "agent-public"]   # INV-24 appended three presets
     for k in ("agent", "agent-measured"):
         w = AGENT_WORKLOADS[k]
         assert (w.ttft_slo, w.tpot_slo, w.wait_scale, w.tools, w.structured_all) == (2.0, 0.03, 1.0, None, False)

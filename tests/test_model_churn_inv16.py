@@ -43,7 +43,7 @@ def test_earlier_trace_files_are_byte_identical(fname):
 
 
 def test_registry_and_default_are_unchanged():
-    assert list(AGENT_WORKLOADS) == ["agent", "agent-measured", "agent-public"]
+    assert list(AGENT_WORKLOADS)[:3] == ["agent", "agent-measured", "agent-public"]   # INV-24 appended three presets
     assert LLAMA3_70B.kv_scale == 1.0 and LLAMA3_70B.kv_bytes_per_token == 2 * 80 * 8 * 128 * 2.0
     assert SEED == 1
 
