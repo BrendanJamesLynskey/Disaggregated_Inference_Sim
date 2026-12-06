@@ -705,6 +705,10 @@ Brief INV-28 (2026-12-06), rung R4 (simulation). `examples/agentic_scenario.py` 
 
 Rung R4, examples only; no simulator code changed. (1) `examples/usage_mix.py` records the KV the sessions hold over every session's whole life (`kv_demand_run`, `--phase kvrun` re-simulates the capacity-point run of each mix bracket into `usage_mix_kv_run.jsonl`): the steady window of a burst run covers the first minutes of sessions that last tens of minutes, so its contexts are the early ones, about a third of a session's average; `demand_run` is checked in `tests/test_usage_mix_inv24.py`. Every other field of `usage_mix.json` is unchanged. (2) `examples/screening.py` summarises per-cell gains by the geometric mean of the per-cell ratios (lever over baseline), keeps the median beside it in the JSON, and ranks by the geometric mean of the three metrics' ratios; the movement of a gain when one input moves (percentage points) stays a median; checked in `tests/test_screening.py`. (3) `examples/reference_bottlenecks.py` is run on `--workloads timed-interactive,timed-unattended,subagent` (12 more cells; same cache files).
 
+## Step log for the load-release study (brief INV-32)
+
+`examples/load_release.py` records one row per step of one instance (start, chip busy seconds, compute and memory joules, chips, decode rows, prefill tokens, prompts finishing) for the capacity-first and speed-first chips at Llama-3-70B and 8B on the measured interactive and TraceLab interactive workloads, at INV-26's and INV-28's capacity counts and at light load (`--plan`, `--run`; about 2.5 minutes), run-length encoded, into `examples/load_release_raw.json`. Rung R4 (simulation; nothing measured). No library code changes: the script wraps three cost-model methods, `ScheduledInstance.sched_step` and `Instance.account_power` read-only, so a run with the wrappers times exactly what one without them does. The lab repository's `scripts/inv32_load_release.py` turns the log into core-rail current steps.
+
 ## Part of
 
 The [LLM Inference Simulators](https://github.com/BrendanJamesLynskey/LLM_Hub_Inference_Simulators)
