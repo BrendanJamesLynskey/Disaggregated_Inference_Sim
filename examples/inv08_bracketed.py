@@ -6,6 +6,7 @@
     python examples/inv08_bracketed.py --report              # examples/inv08_bracketed.json from the caches, no simulation
     python examples/inv08_bracketed.py --set inv38 --seed 2 --wait   # INV-38: another seed of the four-stack chip, H100, B200 and the best SRAM placement per cell
     python examples/inv08_bracketed.py --set inv38 --seed 2 --report # examples/inv08_bracketed_seed2.json
+    python examples/inv08_bracketed.py --set inv41 --seed 2 --stage all --placements h100,b200,hbm-1 --wait   # INV-41: the remaining placements at another seed
 
 Run it only while the machine has room (load under 6, more than 12 GB available; ``--wait`` polls) and under
 ``systemd-run --user --scope -p MemoryMax=6G nice -n 15``; at most 2 workers.
@@ -52,6 +53,7 @@ CACHE = HERE / "inv08_bracketed_cache.jsonl"
 BRACKETS = HERE / "inv08_bracketed_brackets.jsonl"
 OUT = HERE / "inv08_bracketed.json"
 PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv36.log")
+PROGRESS_INV41 = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv41.log")
 PROGRESS_INV38 = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv38.log")
 READ_ONLY = ["memory_hierarchy_cache.jsonl"]
 LIGHT_RATE, LIGHT_N = 0.1, 12
@@ -61,10 +63,11 @@ INV38_SRAM = {("llama3-8b", "agent"): ("sram-cache+hbm", 0.25, "native"), ("llam
               ("llama3-70b", "agent"): ("sram+hbm-kv", 1.0, "native"), ("llama3-70b", "agent-measured"): ("sram+hbm-kv", 1.0, "park-host"),
               ("mixtral-8x7b", "agent"): ("sram-cache+hbm", 0.25, "native"), ("mixtral-8x7b", "agent-measured"): ("sram-cache+hbm", 0.25, "native")}
 SEED_NOW = SEED          # the seed of this process (set by --seed)
+WHICH_NOW = "all"
 
 
 def say(msg: str) -> None:
-    with open(PROGRESS if SEED_NOW == SEED else PROGRESS_INV38, "a") as f:
+    with open(PROGRESS_INV41 if WHICH_NOW == "inv41" else PROGRESS if SEED_NOW == SEED else PROGRESS_INV41, "a") as f:
         f.write(f"{time.strftime('%F %T')} {msg}\n")
 
 
@@ -174,6 +177,11 @@ def in_set(c: dict, which: str) -> bool:
             return c["stage"] == "a"
         want = INV38_SRAM.get((c["model"], c["preset"]))
         return want is not None and (b["placement"], b["sram_gib"], b["kv"]) == want
+    if which == "inv41":
+        # INV-41: every configuration INV-36 bracketed at seed 1 that met the target at some count (the no-pass ones fail at 4 sessions; not repeated);
+        # the INV-38 configurations are already done and skipped by key. Narrow with --models, --placements and --stage.
+        old = load_brackets().get(key_of(dict(c, base={k: v for k, v in c["base"].items() if k != "seed"})))
+        return old is None or old["status"] != "no-pass"
     raise ValueError(which)
 
 
@@ -296,15 +304,16 @@ def main() -> None:
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--models", default="", help="only these models (comma list), e.g. llama3-8b for the cheap KV-pair stage")
     ap.add_argument("--skip-heavy", action="store_true", help="leave out the placements whose brackets run to hundreds of sessions")
-    ap.add_argument("--set", default="all", choices=["all", "inv38"], help="inv38: the four-stack chip, H100, B200 and the best SRAM placement per cell")
+    ap.add_argument("--set", default="all", choices=["all", "inv38", "inv41"], help="inv38: the four-stack chip, H100, B200 and the best SRAM placement per cell; inv41: every configuration that met the target at seed 1")
     ap.add_argument("--seed", type=int, default=SEED, help="workload seed (INV-38); 1 is INV-36's")
     ap.add_argument("--light", action="store_true", help="make the light-load run also for a seed other than 1")
     ap.add_argument("--placements", default="", help="only these placements (comma list)")
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
-    global SEED_NOW
+    global SEED_NOW, WHICH_NOW
     SEED_NOW = a.seed
+    WHICH_NOW = a.set
     if a.report:
         build(a.seed)
         return

@@ -111,16 +111,16 @@
    "llama3-70b",
    "mixtral-8x7b"
   ],
-  "n_bracketed": 75,
-  "n_brackets": 95,
+  "n_bracketed": 88,
+  "n_brackets": 108,
   "n_no_pass": 20,
   "n_unbracketed": 0,
   "new_runs_by_stage": {
-   "1": 95,
+   "1": 108,
    "4": 0,
-   "5": 431
+   "5": 515
   },
-  "new_runs_in_cache": 526,
+  "new_runs_in_cache": 623,
   "placements": [
    "sram-only",
    "sram+hbm-kv",
@@ -928,6 +928,132 @@
    "chips_per_model": 280,
    "devices": 560,
    "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 47.94719306654321,
+   "first_miss": {
+    "n": 300,
+    "sessions_in_progress": 282.18168563300253,
+    "slo": 0.8817852834740652
+   },
+   "hi": 300,
+   "key": "llama3-70b|agent-measured|sram+hbm-kv|1.0|native",
+   "kv": "native",
+   "latency_p50_s": 275.4232997513237,
+   "latency_p95_s": 753.2671025749031,
+   "light": {
+    "latency_p50": 184.78631316613854,
+    "latency_p95": 398.97041640101077,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 77.49214531053448
+   },
+   "lo": 285,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 60,
+   "placement": "sram+hbm-kv",
+   "pp": 40,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.9559859532339949,
+   "probe_kv_peak_frac": 0.25267388718788036,
+   "probe_sessions": 268.69645317722006,
+   "probe_sessions_requested": 285,
+   "probe_slo": 0.9569103096074051,
+   "recost": {
+    "5 nm cost and area": 0.30589015512905926,
+    "DRAM cost x2": 0.3707315558759655,
+    "SRAM cost x0.5": 0.24095321144266563,
+    "SRAM cost x2": 0.4107087929899003,
+    "SRAM cost x4": 0.6370495683862135,
+    "SRAM free": 0.18436801759358737,
+    "electricity $0.15/kWh": 0.2987504037831482,
+    "generic chips priced as an H100 ($3.00/h)": 0.5676561494862943,
+    "logic area x2 (700 mm2)": 0.382930414306669,
+    "reference": 0.2975384052917439,
+    "static power x0.25": 0.2967580838422331,
+    "static power x4": 0.30065969108978713
+   },
+   "runs": [
+    {
+     "in_progress": 54.51198044671912,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 111.36177468171539,
+     "meets": true,
+     "n": 120,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 224.81831338909373,
+     "meets": true,
+     "n": 240,
+     "slo": 0.9688568173186479,
+     "window": "steady"
+    },
+    {
+     "in_progress": 254.40598113476267,
+     "meets": true,
+     "n": 270,
+     "slo": 0.9643221202854231,
+     "window": "steady"
+    },
+    {
+     "in_progress": 268.69645317722006,
+     "meets": true,
+     "n": 285,
+     "slo": 0.9569103096074051,
+     "window": "steady"
+    },
+    {
+     "in_progress": 282.18168563300253,
+     "meets": false,
+     "n": 300,
+     "slo": 0.8817852834740652,
+     "window": "steady"
+    },
+    {
+     "in_progress": 340.5488363764202,
+     "meets": false,
+     "n": 360,
+     "slo": 0.7464753272910373,
+     "window": "steady"
+    },
+    {
+     "in_progress": 456.045740643749,
+     "meets": false,
+     "n": 480,
+     "slo": 0.4830009496676163,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 268.69645317722006,
+   "sessions_per_chip": 0.47981509495932156,
+   "simulated": 8,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 8.005504534996813,
+   "tok_s_device_at_probe": 8.005504534996813,
+   "tok_s_user": 37.39306342107278,
+   "tp": 7,
+   "usd_busy_per_task": 0.7507060063708366,
+   "usd_capital_per_task": 0.29615326415871046,
+   "usd_capital_per_task_rule": 0.29615326415871046,
+   "usd_energy_per_task": 0.0013851411330334706,
+   "usd_per_chip_hour": 1.568965706119776,
+   "usd_per_task": 0.2975384052917439
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 280,
+   "devices": 560,
+   "die_mm2": 813.856467968,
    "energy_kj_at_capacity": 47.9475679702605,
    "first_miss": {
     "n": 300,
@@ -1048,6 +1174,118 @@
    "usd_energy_per_task": 0.0013851519635853032,
    "usd_per_chip_hour": 1.568965706119776,
    "usd_per_task": 0.2975411105368438
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 280,
+   "devices": 560,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 71.32996689716222,
+   "first_miss": {
+    "n": 165,
+    "sessions_in_progress": 152.21836573763784,
+    "slo": 0.7933081489476524
+   },
+   "hi": 165,
+   "key": "llama3-70b|agent-measured|sram+lpddr-kv|1.0|native",
+   "kv": "native",
+   "latency_p50_s": 254.2049664673202,
+   "latency_p95_s": 718.7220051513276,
+   "light": {
+    "latency_p50": 208.9258557838923,
+    "latency_p95": 446.6060998448078,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 66.50369775037817
+   },
+   "lo": 150,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 60,
+   "placement": "sram+lpddr-kv",
+   "pp": 40,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.9495392781038224,
+   "probe_kv_peak_frac": 0.04924936727357366,
+   "probe_sessions": 139.14161340875617,
+   "probe_sessions_requested": 150,
+   "probe_slo": 0.9030487804878049,
+   "recost": {
+    "5 nm cost and area": 0.4903223448470691,
+    "DRAM cost x2": 0.5608206935340226,
+    "SRAM cost x0.5": 0.377129211609524,
+    "SRAM cost x2": 0.6730342091205062,
+    "SRAM cost x4": 1.0675742058018154,
+    "SRAM free": 0.2784942124391966,
+    "electricity $0.15/kWh": 0.477567273831974,
+    "generic chips priced as an H100 ($3.00/h)": 0.9891411258502969,
+    "logic area x2 (700 mm2)": 0.624613055599651,
+    "reference": 0.47576421077985126,
+    "static power x0.25": 0.4745066702453219,
+    "static power x4": 0.48079437291796884
+   },
+   "runs": [
+    {
+     "in_progress": 54.53705180498933,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 111.00986701444472,
+     "meets": true,
+     "n": 120,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 139.14161340875617,
+     "meets": true,
+     "n": 150,
+     "slo": 0.9030487804878049,
+     "window": "steady"
+    },
+    {
+     "in_progress": 152.21836573763784,
+     "meets": false,
+     "n": 165,
+     "slo": 0.7933081489476524,
+     "window": "steady"
+    },
+    {
+     "in_progress": 166.47677232085175,
+     "meets": false,
+     "n": 180,
+     "slo": 0.7455561198577958,
+     "window": "steady"
+    },
+    {
+     "in_progress": 224.0010732917078,
+     "meets": false,
+     "n": 240,
+     "slo": 0.45537409798708695,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 139.14161340875617,
+   "sessions_per_chip": 0.2484671668013503,
+   "simulated": 6,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 5.5990106113014635,
+   "tok_s_device_at_probe": 5.5990106113014635,
+   "tok_s_user": 38.32126750843511,
+   "tp": 7,
+   "usd_busy_per_task": 1.2667584936515366,
+   "usd_capital_per_task": 0.47370356729171104,
+   "usd_capital_per_task_rule": 0.47370356729171104,
+   "usd_energy_per_task": 0.002060643488140242,
+   "usd_per_chip_hour": 1.439711074495476,
+   "usd_per_task": 0.47576421077985126
   },
   {
    "capacity_limit": "measured",
@@ -1505,6 +1743,111 @@
    "usd_energy_per_task": 0.00400399381493186,
    "usd_per_chip_hour": 1.1812018112468763,
    "usd_per_task": 0.9146873472351611
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 560,
+   "devices": 1120,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 116.81481937242063,
+   "first_miss": {
+    "n": 105,
+    "sessions_in_progress": 95.52951464434933,
+    "slo": 0.8112724167378309
+   },
+   "hi": 105,
+   "key": "llama3-70b|agent-measured|sram-only|1.0|park-lpddr",
+   "kv": "park-lpddr",
+   "latency_p50_s": 152.90351806423794,
+   "latency_p95_s": 488.2821432107089,
+   "light": {
+    "latency_p50": 168.93371320589335,
+    "latency_p95": 367.9598750881259,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 87.16488252881098
+   },
+   "lo": 97,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 60,
+   "placement": "sram-only",
+   "pp": 80,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.9057319049536742,
+   "probe_kv_peak_frac": 0.9903314610483316,
+   "probe_sessions": 88.91470223021805,
+   "probe_sessions_requested": 97,
+   "probe_slo": 0.923728813559322,
+   "recost": {
+    "5 nm cost and area": 0.8166062061532755,
+    "DRAM cost x2": 0.7872436546014205,
+    "SRAM cost x0.5": 0.5883050245143694,
+    "SRAM cost x2": 1.1851209147755222,
+    "SRAM cost x4": 1.9808754351237263,
+    "SRAM free": 0.3893663944273186,
+    "electricity $0.15/kWh": 0.7901964736466679,
+    "generic chips priced as an H100 ($3.00/h)": 1.9942342904099626,
+    "logic area x2 (700 mm2)": 1.087459455560226,
+    "reference": 0.7872436546014205,
+    "static power x0.25": 0.7849143488225357,
+    "static power x4": 0.79656087771696
+   },
+   "runs": [
+    {
+     "in_progress": 54.28114013125494,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 83.09198182402021,
+     "meets": true,
+     "n": 90,
+     "slo": 0.9825819672131147,
+     "window": "steady"
+    },
+    {
+     "in_progress": 88.91470223021805,
+     "meets": true,
+     "n": 97,
+     "slo": 0.923728813559322,
+     "window": "steady"
+    },
+    {
+     "in_progress": 95.52951464434933,
+     "meets": false,
+     "n": 105,
+     "slo": 0.8112724167378309,
+     "window": "steady"
+    },
+    {
+     "in_progress": 110.54010431021962,
+     "meets": false,
+     "n": 120,
+     "slo": 0.6440298507462686,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 88.91470223021805,
+   "sessions_per_chip": 0.07938812699126611,
+   "simulated": 5,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 3.128739758778763,
+   "tok_s_device_at_probe": 3.128739758778763,
+   "tok_s_user": 70.17613372729129,
+   "tp": 7,
+   "usd_busy_per_task": 2.1678779171771163,
+   "usd_capital_per_task": 0.7838690042639951,
+   "usd_capital_per_task_rule": 0.7838690042639951,
+   "usd_energy_per_task": 0.003374650337425485,
+   "usd_per_chip_hour": 1.1812018112468763,
+   "usd_per_task": 0.7872436546014205
   },
   {
    "capacity_limit": "measured",
@@ -2408,6 +2751,146 @@
    "chips_per_model": 280,
    "devices": 560,
    "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 43.3657064797878,
+   "first_miss": {
+    "n": 760,
+    "sessions_in_progress": 632.2501690533994,
+    "slo": 0.8666435361876345
+   },
+   "hi": 760,
+   "key": "llama3-70b|agent|sram+hbm-kv|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 416.81126465339514,
+   "latency_p95_s": 1994.9182018095232,
+   "light": {
+    "latency_p50": 278.432439640435,
+    "latency_p95": 1334.7908286708393,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 83.03242864442986
+   },
+   "lo": 720,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 40,
+   "placement": "sram+hbm-kv",
+   "pp": 40,
+   "preset": "agent",
+   "probe_busy_frac": 0.993832982083291,
+   "probe_kv_peak_frac": 0.6752455867208061,
+   "probe_sessions": 598.6081073886667,
+   "probe_sessions_requested": 720,
+   "probe_slo": 0.919962459489977,
+   "recost": {
+    "5 nm cost and area": 0.24540289895169246,
+    "DRAM cost x2": 0.2973923064125989,
+    "SRAM cost x0.5": 0.1933368857920533,
+    "SRAM cost x2": 0.32944579146283964,
+    "SRAM cost x4": 0.5109243323572216,
+    "SRAM free": 0.14796725056845786,
+    "electricity $0.15/kWh": 0.23980270970722123,
+    "generic chips priced as an H100 ($3.00/h)": 0.45528514676381965,
+    "logic area x2 (700 mm2)": 0.3071732706454239,
+    "reference": 0.23870652101564882,
+    "static power x0.25": 0.23808086442399912,
+    "static power x4": 0.24120914738224764
+   },
+   "runs": [
+    {
+     "in_progress": 32.932956920226786,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 66.57745110829597,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 133.33968554552476,
+     "meets": true,
+     "n": 160,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 266.35374666682884,
+     "meets": true,
+     "n": 320,
+     "slo": 0.9994690030532325,
+     "window": "steady"
+    },
+    {
+     "in_progress": 532.068685428677,
+     "meets": true,
+     "n": 640,
+     "slo": 0.9783784680738086,
+     "window": "steady"
+    },
+    {
+     "in_progress": 598.6081073886667,
+     "meets": true,
+     "n": 720,
+     "slo": 0.919962459489977,
+     "window": "steady"
+    },
+    {
+     "in_progress": 632.2501690533994,
+     "meets": false,
+     "n": 760,
+     "slo": 0.8666435361876345,
+     "window": "steady"
+    },
+    {
+     "in_progress": 666.4826421851408,
+     "meets": false,
+     "n": 800,
+     "slo": 0.8171777512279305,
+     "window": "steady"
+    },
+    {
+     "in_progress": 804.2293995607255,
+     "meets": false,
+     "n": 960,
+     "slo": 0.5575689189787159,
+     "window": "steady"
+    },
+    {
+     "in_progress": 1080.6482896133762,
+     "meets": false,
+     "n": 1280,
+     "slo": 0.15671877074206822,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 598.6081073886667,
+   "sessions_per_chip": 1.0689430489083334,
+   "simulated": 10,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 35.95353354034012,
+   "tok_s_device_at_probe": 35.95353354034012,
+   "tok_s_user": 38.19520825640009,
+   "tp": 7,
+   "usd_busy_per_task": 0.7099209076424289,
+   "usd_capital_per_task": 0.23745373393956606,
+   "usd_capital_per_task_rule": 0.23745373393956606,
+   "usd_energy_per_task": 0.0012527870760827586,
+   "usd_per_chip_hour": 1.568965706119776,
+   "usd_per_task": 0.23870652101564882
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 280,
+   "devices": 560,
+   "die_mm2": 813.856467968,
    "energy_kj_at_capacity": 66.01578550367951,
    "first_miss": {
     "n": 400,
@@ -2535,6 +3018,139 @@
    "usd_energy_per_task": 0.0019071226923285192,
    "usd_per_chip_hour": 1.439711074495476,
    "usd_per_task": 0.40396365111385546
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 280,
+   "devices": 560,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 66.01584582210504,
+   "first_miss": {
+    "n": 400,
+    "sessions_in_progress": 332.8550769830876,
+    "slo": 0.8966396048448543
+   },
+   "hi": 400,
+   "key": "llama3-70b|agent|sram+lpddr-kv|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 404.4562791933444,
+   "latency_p95_s": 1966.3765093880695,
+   "light": {
+    "latency_p50": 284.59983187658327,
+    "latency_p95": 1428.7943143692273,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 76.68046673944218
+   },
+   "lo": 380,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 40,
+   "placement": "sram+lpddr-kv",
+   "pp": 40,
+   "preset": "agent",
+   "probe_busy_frac": 0.9961520353853722,
+   "probe_kv_peak_frac": 0.13320892544515153,
+   "probe_sessions": 315.8286492481934,
+   "probe_sessions_requested": 380,
+   "probe_slo": 0.9262570452841714,
+   "recost": {
+    "5 nm cost and area": 0.41632184686175316,
+    "DRAM cost x2": 0.4761576962051389,
+    "SRAM cost x0.5": 0.32024857148358865,
+    "SRAM cost x2": 0.5713995158786696,
+    "SRAM cost x4": 0.9062674417387773,
+    "SRAM free": 0.23653159001856167,
+    "electricity $0.15/kWh": 0.40563428682911873,
+    "generic chips priced as an H100 ($3.00/h)": 0.8396969469268143,
+    "logic area x2 (700 mm2)": 0.5303018036475315,
+    "reference": 0.4039655529486155,
+    "static power x0.25": 0.4028982087147608,
+    "static power x4": 0.40823492988403454
+   },
+   "runs": [
+    {
+     "in_progress": 32.93012848083481,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 66.57643026672554,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 133.24915618628768,
+     "meets": true,
+     "n": 160,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 266.2503253603709,
+     "meets": true,
+     "n": 320,
+     "slo": 0.9930970396920218,
+     "window": "steady"
+    },
+    {
+     "in_progress": 299.3101568308293,
+     "meets": true,
+     "n": 360,
+     "slo": 0.9580001184763935,
+     "window": "steady"
+    },
+    {
+     "in_progress": 315.8286492481934,
+     "meets": true,
+     "n": 380,
+     "slo": 0.9262570452841714,
+     "window": "steady"
+    },
+    {
+     "in_progress": 332.8550769830876,
+     "meets": false,
+     "n": 400,
+     "slo": 0.8966396048448543,
+     "window": "steady"
+    },
+    {
+     "in_progress": 398.67611739371335,
+     "meets": false,
+     "n": 480,
+     "slo": 0.7518031771317315,
+     "window": "steady"
+    },
+    {
+     "in_progress": 531.382148083345,
+     "meets": false,
+     "n": 640,
+     "slo": 0.30021239877870703,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 315.8286492481934,
+   "sessions_per_chip": 0.5639797308003454,
+   "simulated": 9,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 20.160306069767916,
+   "tok_s_device_at_probe": 20.160306069767916,
+   "tok_s_user": 37.68568817920024,
+   "tp": 7,
+   "usd_busy_per_task": 1.2200402278067366,
+   "usd_capital_per_task": 0.40205842851375473,
+   "usd_capital_per_task_rule": 0.40205842851375473,
+   "usd_energy_per_task": 0.0019071244348608123,
+   "usd_per_chip_hour": 1.439711074495476,
+   "usd_per_task": 0.4039655529486155
   },
   {
    "hi": 4,
@@ -2901,6 +3517,125 @@
    "usd_energy_per_task": 0.005254163671735945,
    "usd_per_chip_hour": 1.1812018112468763,
    "usd_per_task": 1.1383662590121875
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 560,
+   "devices": 1120,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 162.9411717171871,
+   "first_miss": {
+    "n": 240,
+    "sessions_in_progress": 199.34419546339356,
+    "slo": 0.8812350510980648
+   },
+   "hi": 240,
+   "key": "llama3-70b|agent|sram-only|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 388.6982888222552,
+   "latency_p95_s": 1719.5575585754898,
+   "light": {
+    "latency_p50": 277.69408658574446,
+    "latency_p95": 1297.4279108853077,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 86.1049190206679
+   },
+   "lo": 220,
+   "meets_latency_target": true,
+   "model": "llama3-70b",
+   "n0": 40,
+   "placement": "sram-only",
+   "pp": 80,
+   "preset": "agent",
+   "probe_busy_frac": 0.9695115455961121,
+   "probe_kv_peak_frac": 0.9903314610483316,
+   "probe_sessions": 182.58993514033673,
+   "probe_sessions_requested": 220,
+   "probe_slo": 0.9781394682831368,
+   "recost": {
+    "5 nm cost and area": 1.0950516891338864,
+    "DRAM cost x2": 1.0556836932001235,
+    "SRAM cost x0.5": 0.7889556751495042,
+    "SRAM cost x2": 1.5891397293013614,
+    "SRAM cost x4": 2.6560518015038386,
+    "SRAM free": 0.5222276570988852,
+    "electricity $0.15/kWh": 1.0598024839296414,
+    "generic chips priced as an H100 ($3.00/h)": 2.6739627572210045,
+    "logic area x2 (700 mm2)": 1.458199612517462,
+    "reference": 1.0556836932001235,
+    "static power x0.25": 1.052560664185779,
+    "static power x4": 1.0681758092575016
+   },
+   "runs": [
+    {
+     "in_progress": 32.947156356965635,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 66.51290559687261,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 133.03066250780032,
+     "meets": true,
+     "n": 160,
+     "slo": 0.998805256869773,
+     "window": "steady"
+    },
+    {
+     "in_progress": 166.02864685014907,
+     "meets": true,
+     "n": 200,
+     "slo": 0.9981814291827129,
+     "window": "steady"
+    },
+    {
+     "in_progress": 182.58993514033673,
+     "meets": true,
+     "n": 220,
+     "slo": 0.9781394682831368,
+     "window": "steady"
+    },
+    {
+     "in_progress": 199.34419546339356,
+     "meets": false,
+     "n": 240,
+     "slo": 0.8812350510980648,
+     "window": "steady"
+    },
+    {
+     "in_progress": 265.5732028509564,
+     "meets": false,
+     "n": 320,
+     "slo": 0.5830014602416036,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 182.58993514033673,
+   "sessions_per_chip": 0.1630267278038721,
+   "simulated": 7,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 5.8716597808604325,
+   "tok_s_device_at_probe": 5.8716597808604325,
+   "tok_s_user": 42.26376395422483,
+   "tp": 7,
+   "usd_busy_per_task": 2.9145934927844293,
+   "usd_capital_per_task": 1.0509765037949603,
+   "usd_capital_per_task_rule": 1.0509765037949603,
+   "usd_energy_per_task": 0.004707189405163183,
+   "usd_per_chip_hour": 1.1812018112468763,
+   "usd_per_task": 1.0556836932001235
   },
   {
    "capacity_limit": "measured",
@@ -5327,6 +6062,111 @@
   },
   {
    "capacity_limit": "measured",
+   "chips_per_model": 2,
+   "devices": 4,
+   "die_mm2": 350.0,
+   "energy_kj_at_capacity": 7.362447055216953,
+   "first_miss": {
+    "n": 50,
+    "sessions_in_progress": 40.70519938734808,
+    "slo": 0.8478642480983031
+   },
+   "hi": 50,
+   "key": "llama3-8b|agent|hbm-1|0.0|park-lpddr",
+   "kv": "park-lpddr",
+   "latency_p50_s": 335.79484956922096,
+   "latency_p95_s": 1740.688819590551,
+   "light": {
+    "latency_p50": 274.80470344944945,
+    "latency_p95": 1379.4045784561235,
+    "slo_attainment": 0.9979296066252588,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 81.87049223982916
+   },
+   "lo": 45,
+   "meets_latency_target": true,
+   "model": "llama3-8b",
+   "n0": 40,
+   "placement": "hbm-1",
+   "pp": 1,
+   "preset": "agent",
+   "probe_busy_frac": 0.9315905053319199,
+   "probe_kv_peak_frac": 0.991924889884862,
+   "probe_sessions": 36.63773231747921,
+   "probe_sessions_requested": 45,
+   "probe_slo": 0.9368703828072532,
+   "recost": {
+    "5 nm cost and area": 0.015105439820212436,
+    "DRAM cost x2": 0.02125897050651415,
+    "SRAM cost x0.5": 0.015245748337489673,
+    "SRAM cost x2": 0.015245748337489673,
+    "SRAM cost x4": 0.015245748337489673,
+    "SRAM free": 0.015245748337489673,
+    "electricity $0.15/kWh": 0.015431854638052103,
+    "generic chips priced as an H100 ($3.00/h)": 0.04673498842928117,
+    "logic area x2 (700 mm2)": 0.022261174201351562,
+    "reference": 0.015245748337489673,
+    "static power x0.25": 0.015211880106355226,
+    "static power x4": 0.015381221262027468
+   },
+   "runs": [
+    {
+     "in_progress": 32.8436574862055,
+     "meets": true,
+     "n": 40,
+     "slo": 0.9793388429752066,
+     "window": "steady"
+    },
+    {
+     "in_progress": 36.63773231747921,
+     "meets": true,
+     "n": 45,
+     "slo": 0.9368703828072532,
+     "window": "steady"
+    },
+    {
+     "in_progress": 40.70519938734808,
+     "meets": false,
+     "n": 50,
+     "slo": 0.8478642480983031,
+     "window": "steady"
+    },
+    {
+     "in_progress": 49.38627180568321,
+     "meets": false,
+     "n": 60,
+     "slo": 0.7782497875955819,
+     "window": "steady"
+    },
+    {
+     "in_progress": 66.14435699902569,
+     "meets": false,
+     "n": 80,
+     "slo": 0.44015638794299405,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 36.63773231747921,
+   "sessions_per_chip": 9.159433079369803,
+   "simulated": 5,
+   "sram_gib": 0.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 460.66300051649813,
+   "tok_s_device_at_probe": 460.66300051649813,
+   "tok_s_user": 48.928283174100805,
+   "tp": 2,
+   "usd_busy_per_task": 0.04027445849906708,
+   "usd_capital_per_task": 0.015033055422561184,
+   "usd_capital_per_task_rule": 0.015033055422561184,
+   "usd_energy_per_task": 0.0002126929149284898,
+   "usd_per_chip_hour": 0.969409737182249,
+   "usd_per_task": 0.015245748337489673
+  },
+  {
+   "capacity_limit": "measured",
    "chips_per_model": 1,
    "devices": 2,
    "die_mm2": 350.0,
@@ -7578,6 +8418,132 @@
    "chips_per_model": 112,
    "devices": 224,
    "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 9.025624579314004,
+   "first_miss": {
+    "n": 660,
+    "sessions_in_progress": 618.0006530226422,
+    "slo": 0.8718551285595798
+   },
+   "hi": 660,
+   "key": "mixtral-8x7b|agent-measured|sram+hbm-kv|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 248.4747147372677,
+   "latency_p95_s": 589.0990054894809,
+   "light": {
+    "latency_p50": 99.90325942913728,
+    "latency_p95": 244.98752889408604,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 179.19468524819976
+   },
+   "lo": 600,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 60,
+   "placement": "sram+hbm-kv",
+   "pp": 16,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.9584240097075472,
+   "probe_kv_peak_frac": 0.5290395678089815,
+   "probe_sessions": 561.8667405624018,
+   "probe_sessions_requested": 600,
+   "probe_slo": 0.9374716124148372,
+   "recost": {
+    "5 nm cost and area": 0.049165838709021754,
+    "DRAM cost x2": 0.059579706924592746,
+    "SRAM cost x0.5": 0.03873662579748045,
+    "SRAM cost x2": 0.06600026036933021,
+    "SRAM cost x4": 0.10235177313179658,
+    "SRAM free": 0.029648747606863857,
+    "electricity $0.15/kWh": 0.04805265172051859,
+    "generic chips priced as an H100 ($3.00/h)": 0.09120682698431298,
+    "logic area x2 (700 mm2)": 0.06153890741400869,
+    "reference": 0.047824503988097046,
+    "static power x0.25": 0.04769918028059869,
+    "static power x4": 0.04832579881809045
+   },
+   "runs": [
+    {
+     "in_progress": 52.25305408688931,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 107.27461773624557,
+     "meets": true,
+     "n": 120,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 215.64143830529915,
+     "meets": true,
+     "n": 240,
+     "slo": 0.9741739460691227,
+     "window": "steady"
+    },
+    {
+     "in_progress": 445.4879560217098,
+     "meets": true,
+     "n": 480,
+     "slo": 0.9452991452991453,
+     "window": "steady"
+    },
+    {
+     "in_progress": 561.8667405624018,
+     "meets": true,
+     "n": 600,
+     "slo": 0.9374716124148372,
+     "window": "steady"
+    },
+    {
+     "in_progress": 618.0006530226422,
+     "meets": false,
+     "n": 660,
+     "slo": 0.8718551285595798,
+     "window": "steady"
+    },
+    {
+     "in_progress": 673.9515390903758,
+     "meets": false,
+     "n": 720,
+     "slo": 0.8267915928083059,
+     "window": "steady"
+    },
+    {
+     "in_progress": 901.1326844004406,
+     "meets": false,
+     "n": 960,
+     "slo": 0.4925925925925926,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 561.8667405624018,
+   "sessions_per_chip": 2.508333663225008,
+   "simulated": 8,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 46.800679266691205,
+   "tok_s_device_at_probe": 46.800679266691205,
+   "tok_s_user": 51.15803529933477,
+   "tp": 7,
+   "usd_busy_per_task": 0.11237784654918198,
+   "usd_capital_per_task": 0.04756376372247242,
+   "usd_capital_per_task_rule": 0.04756376372247242,
+   "usd_energy_per_task": 0.0002607402656246268,
+   "usd_per_chip_hour": 1.568965706119776,
+   "usd_per_task": 0.047824503988097046
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 112,
+   "devices": 224,
+   "die_mm2": 813.856467968,
    "energy_kj_at_capacity": 13.23505397917335,
    "first_miss": {
     "n": 360,
@@ -7691,6 +8657,125 @@
    "usd_energy_per_task": 0.0003823460038427857,
    "usd_per_chip_hour": 1.439711074495476,
    "usd_per_task": 0.07761411174758621
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 112,
+   "devices": 224,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 13.235245622468987,
+   "first_miss": {
+    "n": 360,
+    "sessions_in_progress": 332.65800326264724,
+    "slo": 0.8066465256797583
+   },
+   "hi": 360,
+   "key": "mixtral-8x7b|agent-measured|sram+lpddr-kv|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 233.3262453432519,
+   "latency_p95_s": 590.9717456709581,
+   "light": {
+    "latency_p50": 111.36263826887988,
+    "latency_p95": 264.7202288803679,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 154.2682023237091
+   },
+   "lo": 330,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 60,
+   "placement": "sram+lpddr-kv",
+   "pp": 16,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.948864025959365,
+   "probe_kv_peak_frac": 0.1129069039226194,
+   "probe_sessions": 303.398557199047,
+   "probe_sessions_requested": 330,
+   "probe_slo": 0.9008035466888334,
+   "recost": {
+    "5 nm cost and area": 0.0799887695058196,
+    "DRAM cost x2": 0.09148285351003217,
+    "SRAM cost x0.5": 0.061533707701327385,
+    "SRAM cost x2": 0.10977819799088451,
+    "SRAM cost x4": 0.17410418504362737,
+    "SRAM free": 0.04545221093814167,
+    "electricity $0.15/kWh": 0.07794976206219216,
+    "generic chips priced as an H100 ($3.00/h)": 0.1613164187134536,
+    "logic area x2 (700 mm2)": 0.10188359029417147,
+    "reference": 0.07761520446451309,
+    "static power x0.25": 0.07741017446293437,
+    "static power x4": 0.07843532447082796
+   },
+   "runs": [
+    {
+     "in_progress": 52.56366110743992,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 108.48540393701586,
+     "meets": true,
+     "n": 120,
+     "slo": 0.9977611940298508,
+     "window": "steady"
+    },
+    {
+     "in_progress": 219.01938725610458,
+     "meets": true,
+     "n": 240,
+     "slo": 0.9699962020508925,
+     "window": "steady"
+    },
+    {
+     "in_progress": 273.6328689034573,
+     "meets": true,
+     "n": 300,
+     "slo": 0.962605548854041,
+     "window": "steady"
+    },
+    {
+     "in_progress": 303.398557199047,
+     "meets": true,
+     "n": 330,
+     "slo": 0.9008035466888334,
+     "window": "steady"
+    },
+    {
+     "in_progress": 332.65800326264724,
+     "meets": false,
+     "n": 360,
+     "slo": 0.8066465256797583,
+     "window": "steady"
+    },
+    {
+     "in_progress": 444.5401513082103,
+     "meets": false,
+     "n": 480,
+     "slo": 0.5661918328584995,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 303.398557199047,
+   "sessions_per_chip": 1.3544578446386026,
+   "simulated": 7,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 30.08090151901971,
+   "tok_s_device_at_probe": 30.08090151901971,
+   "tok_s_user": 47.008658216773284,
+   "tp": 7,
+   "usd_busy_per_task": 0.1842095897823433,
+   "usd_capital_per_task": 0.07723285292430843,
+   "usd_capital_per_task_rule": 0.07723285292430843,
+   "usd_energy_per_task": 0.00038235154020465966,
+   "usd_per_chip_hour": 1.439711074495476,
+   "usd_per_task": 0.07761520446451309
   },
   {
    "capacity_limit": "measured",
@@ -8021,6 +9106,118 @@
    "stage": "a",
    "status": "no-pass",
    "usd_per_task": null
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 192,
+   "devices": 384,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 69.94776329366819,
+   "first_miss": {
+    "n": 75,
+    "sessions_in_progress": 66.35686566168305,
+    "slo": 0.7270531400966184
+   },
+   "hi": 75,
+   "key": "mixtral-8x7b|agent-measured|sram-only|1.0|native",
+   "kv": "native",
+   "latency_p50_s": 230.96038881033797,
+   "latency_p95_s": 527.0960569856813,
+   "light": {
+    "latency_p50": 84.77533661149658,
+    "latency_p95": 217.01915080521437,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 237.01439242214593
+   },
+   "lo": 71,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 60,
+   "placement": "sram-only",
+   "pp": 32,
+   "preset": "agent-measured",
+   "probe_busy_frac": 0.7910888639012678,
+   "probe_kv_peak_frac": 0.9911284201620028,
+   "probe_sessions": 61.55808281335295,
+   "probe_sessions_requested": 71,
+   "probe_slo": 0.930778739184178,
+   "recost": {
+    "5 nm cost and area": 0.5073594797599017,
+    "DRAM cost x2": 0.48911371017647554,
+    "SRAM cost x0.5": 0.3654940581377056,
+    "SRAM cost x2": 0.7363530142540156,
+    "SRAM cost x4": 1.2308316224090956,
+    "SRAM free": 0.24187440609893562,
+    "electricity $0.15/kWh": 0.49088183419306547,
+    "generic chips priced as an H100 ($3.00/h)": 1.2391327605108216,
+    "logic area x2 (700 mm2)": 0.6756665824609009,
+    "reference": 0.48911371017647554,
+    "static power x0.25": 0.48766628908107723,
+    "static power x4": 0.49490339455806887
+   },
+   "runs": [
+    {
+     "in_progress": 50.80205249612194,
+     "meets": true,
+     "n": 60,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 57.57046815418995,
+     "meets": true,
+     "n": 67,
+     "slo": 0.9431524547803618,
+     "window": "steady"
+    },
+    {
+     "in_progress": 61.55808281335295,
+     "meets": true,
+     "n": 71,
+     "slo": 0.930778739184178,
+     "window": "steady"
+    },
+    {
+     "in_progress": 66.35686566168305,
+     "meets": false,
+     "n": 75,
+     "slo": 0.7270531400966184,
+     "window": "steady"
+    },
+    {
+     "in_progress": 80.13686100120066,
+     "meets": false,
+     "n": 90,
+     "slo": 0.5297131147540983,
+     "window": "steady"
+    },
+    {
+     "in_progress": 110.12354928680004,
+     "meets": false,
+     "n": 120,
+     "slo": 0.37910447761194027,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 61.55808281335295,
+   "sessions_per_chip": 0.16030750732643997,
+   "simulated": 6,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 8.048411810434937,
+   "tok_s_device_at_probe": 8.048411810434937,
+   "tok_s_user": 183.2328340876709,
+   "tp": 6,
+   "usd_busy_per_task": 0.8592403156670498,
+   "usd_capital_per_task": 0.48709299701465847,
+   "usd_capital_per_task_rule": 0.48709299701465847,
+   "usd_energy_per_task": 0.0020207131618170814,
+   "usd_per_chip_hour": 1.1812018112468763,
+   "usd_per_task": 0.48911371017647554
   },
   {
    "capacity_limit": "measured",
@@ -9154,6 +10351,272 @@
    "chips_per_model": 112,
    "devices": 224,
    "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 9.82404170711089,
+   "first_miss": {
+    "n": 1120,
+    "sessions_in_progress": 923.0901932057986,
+    "slo": 0.8891543873622727
+   },
+   "hi": 1120,
+   "key": "mixtral-8x7b|agent|sram+hbm-kv|1.0|park-host",
+   "kv": "park-host",
+   "latency_p50_s": 294.6895264176608,
+   "latency_p95_s": 1434.0077619189897,
+   "light": {
+    "latency_p50": 194.0583292603269,
+    "latency_p95": 917.0311842478316,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 192.83584196845425
+   },
+   "lo": 1040,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 40,
+   "placement": "sram+hbm-kv",
+   "pp": 16,
+   "preset": "agent",
+   "probe_busy_frac": 0.9969553654197344,
+   "probe_kv_peak_frac": 0.9687776317568856,
+   "probe_sessions": 855.4424184247517,
+   "probe_sessions_requested": 1040,
+   "probe_slo": 0.9688685481820494,
+   "recost": {
+    "5 nm cost and area": 0.049500743910612106,
+    "DRAM cost x2": 0.05998101540255561,
+    "SRAM cost x0.5": 0.03900502987835589,
+    "SRAM cost x2": 0.06644250904127576,
+    "SRAM cost x4": 0.10302581459183559,
+    "SRAM free": 0.02985920349071593,
+    "electricity $0.15/kWh": 0.048399186209147814,
+    "generic chips priced as an H100 ($3.00/h)": 0.09180980350250055,
+    "logic area x2 (700 mm2)": 0.061952708591982236,
+    "reference": 0.04815085626599584,
+    "static power x0.25": 0.048024733440954155,
+    "static power x4": 0.04865534756616259
+   },
+   "runs": [
+    {
+     "in_progress": 32.26941891964563,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 65.69825147063929,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 132.81376396649972,
+     "meets": true,
+     "n": 160,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 263.4533726700297,
+     "meets": true,
+     "n": 320,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 525.7579803115283,
+     "meets": true,
+     "n": 640,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 788.9411825994085,
+     "meets": true,
+     "n": 960,
+     "slo": 0.996349395990973,
+     "window": "steady"
+    },
+    {
+     "in_progress": 855.4424184247517,
+     "meets": true,
+     "n": 1040,
+     "slo": 0.9688685481820494,
+     "window": "steady"
+    },
+    {
+     "in_progress": 923.0901932057986,
+     "meets": false,
+     "n": 1120,
+     "slo": 0.8891543873622727,
+     "window": "steady"
+    },
+    {
+     "in_progress": 1058.0660890552028,
+     "meets": false,
+     "n": 1280,
+     "slo": 0.7429062126642771,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 855.4424184247517,
+   "sessions_per_chip": 3.8189393679676416,
+   "simulated": 9,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 190.5959697958879,
+   "tok_s_device_at_probe": 190.5959697958879,
+   "tok_s_user": 65.94555330396149,
+   "tp": 7,
+   "usd_busy_per_task": 0.14063940230391317,
+   "usd_capital_per_task": 0.047867050616679306,
+   "usd_capital_per_task_rule": 0.047867050616679306,
+   "usd_energy_per_task": 0.0002838056493165368,
+   "usd_per_chip_hour": 1.568965706119776,
+   "usd_per_task": 0.04815085626599584
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 112,
+   "devices": 224,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 12.189061510662388,
+   "first_miss": {
+    "n": 960,
+    "sessions_in_progress": 789.2554933122453,
+    "slo": 0.7103522279746891
+   },
+   "hi": 960,
+   "key": "mixtral-8x7b|agent|sram+lpddr-kv|1.0|native",
+   "kv": "native",
+   "latency_p50_s": 352.7940314900984,
+   "latency_p95_s": 1705.9582777743312,
+   "light": {
+    "latency_p50": 196.1072609651692,
+    "latency_p95": 946.8320713069602,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 179.04461238263073
+   },
+   "lo": 880,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 40,
+   "placement": "sram+lpddr-kv",
+   "pp": 16,
+   "preset": "agent",
+   "probe_busy_frac": 0.9904125351917799,
+   "probe_kv_peak_frac": 0.3061560449409274,
+   "probe_sessions": 721.8429005728385,
+   "probe_sessions_requested": 880,
+   "probe_slo": 0.9032416915888973,
+   "recost": {
+    "5 nm cost and area": 0.0658352214637772,
+    "DRAM cost x2": 0.07529008944130904,
+    "SRAM cost x0.5": 0.0506543533915834,
+    "SRAM cost x2": 0.09033957634313848,
+    "SRAM cost x4": 0.14325320694521199,
+    "SRAM free": 0.037425945741065024,
+    "electricity $0.15/kWh": 0.06419087343028795,
+    "generic chips priced as an H100 ($3.00/h)": 0.13273417451644184,
+    "logic area x2 (700 mm2)": 0.08384558574071449,
+    "reference": 0.06388276104210176,
+    "static power x0.25": 0.06371410631540501,
+    "static power x4": 0.06455737994888876
+   },
+   "runs": [
+    {
+     "in_progress": 32.267803935224364,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 65.6794542054031,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 132.74613379173243,
+     "meets": true,
+     "n": 160,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 263.2184848199867,
+     "meets": true,
+     "n": 320,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 524.9714037531357,
+     "meets": true,
+     "n": 640,
+     "slo": 0.9985231647418027,
+     "window": "steady"
+    },
+    {
+     "in_progress": 656.4770305526124,
+     "meets": true,
+     "n": 800,
+     "slo": 0.9802734634275853,
+     "window": "steady"
+    },
+    {
+     "in_progress": 721.8429005728385,
+     "meets": true,
+     "n": 880,
+     "slo": 0.9032416915888973,
+     "window": "steady"
+    },
+    {
+     "in_progress": 789.2554933122453,
+     "meets": false,
+     "n": 960,
+     "slo": 0.7103522279746891,
+     "window": "steady"
+    },
+    {
+     "in_progress": 1061.0436758423239,
+     "meets": false,
+     "n": 1280,
+     "slo": 0.2731398513208549,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 721.8429005728385,
+   "sessions_per_chip": 3.2225129489858864,
+   "simulated": 9,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 146.5019266312302,
+   "tok_s_device_at_probe": 146.5019266312302,
+   "tok_s_user": 45.87176726523349,
+   "tp": 7,
+   "usd_busy_per_task": 0.18187768788128372,
+   "usd_capital_per_task": 0.06353063259846041,
+   "usd_capital_per_task_rule": 0.06353063259846041,
+   "usd_energy_per_task": 0.00035212844364135786,
+   "usd_per_chip_hour": 1.439711074495476,
+   "usd_per_task": 0.06388276104210176
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 112,
+   "devices": 224,
+   "die_mm2": 813.856467968,
    "energy_kj_at_capacity": 12.200564956391466,
    "first_miss": {
     "n": 960,
@@ -9625,6 +11088,132 @@
    "stage": "a",
    "status": "no-pass",
    "usd_per_task": null
+  },
+  {
+   "capacity_limit": "measured",
+   "chips_per_model": 192,
+   "devices": 384,
+   "die_mm2": 813.856467968,
+   "energy_kj_at_capacity": 46.054497226578505,
+   "first_miss": {
+    "n": 180,
+    "sessions_in_progress": 148.5944363174459,
+    "slo": 0.8532586965213914
+   },
+   "hi": 180,
+   "key": "mixtral-8x7b|agent|sram-only|1.0|native",
+   "kv": "native",
+   "latency_p50_s": 184.9349638988052,
+   "latency_p95_s": 984.9793040481247,
+   "light": {
+    "latency_p50": 183.0306120676293,
+    "latency_p95": 845.7329385616378,
+    "slo_attainment": 1.0,
+    "success_rate": 1.0,
+    "tok_s_user_p50": 238.21425832907116
+   },
+   "lo": 170,
+   "meets_latency_target": true,
+   "model": "mixtral-8x7b",
+   "n0": 40,
+   "placement": "sram-only",
+   "pp": 32,
+   "preset": "agent",
+   "probe_busy_frac": 0.9289194323515144,
+   "probe_kv_peak_frac": 0.9912404036382187,
+   "probe_sessions": 140.22865844775058,
+   "probe_sessions_requested": 170,
+   "probe_slo": 0.9319342030629608,
+   "recost": {
+    "5 nm cost and area": 0.26487643840739544,
+    "DRAM cost x2": 0.25536084321632424,
+    "SRAM cost x0.5": 0.19089030602777293,
+    "SRAM cost x2": 0.3843019175934268,
+    "SRAM cost x4": 0.6421840663476318,
+    "SRAM free": 0.1264197688392217,
+    "electricity $0.15/kWh": 0.25652499856288496,
+    "generic chips priced as an H100 ($3.00/h)": 0.6465133038423854,
+    "logic area x2 (700 mm2)": 0.352652525338776,
+    "reference": 0.25536084321632424,
+    "static power x0.25": 0.2546059792928349,
+    "static power x4": 0.2583802989102815
+   },
+   "runs": [
+    {
+     "in_progress": 32.2621025228189,
+     "meets": true,
+     "n": 40,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 65.46280484385679,
+     "meets": true,
+     "n": 80,
+     "slo": 1.0,
+     "window": "steady"
+    },
+    {
+     "in_progress": 132.59404109136946,
+     "meets": true,
+     "n": 160,
+     "slo": 0.9553298818531794,
+     "window": "steady"
+    },
+    {
+     "in_progress": 140.22865844775058,
+     "meets": true,
+     "n": 170,
+     "slo": 0.9319342030629608,
+     "window": "steady"
+    },
+    {
+     "in_progress": 148.5944363174459,
+     "meets": false,
+     "n": 180,
+     "slo": 0.8532586965213914,
+     "window": "steady"
+    },
+    {
+     "in_progress": 164.94863655532293,
+     "meets": false,
+     "n": 200,
+     "slo": 0.8101732991014121,
+     "window": "steady"
+    },
+    {
+     "in_progress": 197.25164482108553,
+     "meets": false,
+     "n": 240,
+     "slo": 0.6110893672537508,
+     "window": "steady"
+    },
+    {
+     "in_progress": 262.710274654725,
+     "meets": false,
+     "n": 320,
+     "slo": 0.29267887959644234,
+     "window": "steady"
+    }
+   ],
+   "sessions_at_probe": 140.22865844775058,
+   "sessions_per_chip": 0.3651787980410171,
+   "simulated": 8,
+   "sram_gib": 1.0,
+   "stack": "prefix+adaptive+chunked+kv-fp8",
+   "stage": "b",
+   "status": "bracketed",
+   "success_rate": 1.0,
+   "tok_s_device_at_capacity": 26.05328335908376,
+   "tok_s_device_at_probe": 26.05328335908376,
+   "tok_s_user": 127.64721998576294,
+   "tp": 6,
+   "usd_busy_per_task": 0.7088288935887255,
+   "usd_capital_per_task": 0.25403037996311195,
+   "usd_capital_per_task_rule": 0.25403037996311195,
+   "usd_energy_per_task": 0.0013304632532122678,
+   "usd_per_chip_hour": 1.1812018112468763,
+   "usd_per_task": 0.25536084321632424
   },
   {
    "capacity_limit": "measured",

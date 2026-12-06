@@ -72,5 +72,18 @@ def test_inv38_stage_does_not_move_with_the_bracketed_cache():
 def test_inv38_seed_reports_keep_every_bracket():
     for s in (2, 3):
         out = json.loads((EX / f"inv08_bracketed_seed{s}.json").read_text())
-        assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == 30
+        assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == 64     # INV-38's 30 and INV-41's 34
         assert all(r["status"] == "bracketed" and r["lo"] < r["hi"] for r in out["rows"])
+
+
+def test_inv41_set_skips_what_met_no_count_at_seed_one_and_keeps_the_inv38_set():
+    """INV-41: every configuration that met the target at seed 1 (the INV-38 ones are done and skipped by key); the no-pass ones are left out."""
+    cfgs = [c for c in ib.plan_configs(ib.plan_cache()) if ib.in_set(c, "inv41")]
+    done = ib.load_brackets()
+    assert len(cfgs) == 88 and all(done[ib.key_of(c)]["status"] != "no-pass" for c in cfgs if ib.key_of(c) in done)
+    assert {ib.key_of(c) for c in cfgs if ib.in_set(c, "inv38")} <= {ib.key_of(c) for c in cfgs}
+
+
+def test_inv41_seed_one_now_has_the_second_configuration_of_every_placement_that_passed():
+    rows = json.loads((EX / "inv08_bracketed.json").read_text())["rows"]
+    assert len(rows) == 108 and not [r for r in rows if r["status"] == "unbracketed"]
