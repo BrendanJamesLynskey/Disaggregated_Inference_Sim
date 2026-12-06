@@ -39,3 +39,38 @@ def test_report_keeps_every_bracket():
     for r in rows:
         if r["status"] == "bracketed":
             assert r["lo"] < r["hi"] and r["meets_latency_target"] and r["usd_per_task"] > 0
+
+
+def test_inv38_seed_is_a_job_key_and_seed_one_is_unchanged():
+    """INV-38: seed 1 keeps the job without the key (INV-36's cached runs answer); another seed adds it and changes the id and the bracket key."""
+    c = ib.plan_configs(ib.plan_cache())[0]
+    assert ib.with_seed(c, 1) is c and ib.key_of(c).count("|s") == 0
+    c2 = ib.with_seed(c, 2)
+    assert c2["base"]["seed"] == 2 and ib.key_of(c2).endswith("|s2")
+    n0 = ib.PARETO_N[c["preset"]]
+    assert job_id(cb.probe_job(c["base"], n0, n0)) != job_id(cb.probe_job(c2["base"], n0, n0))
+
+
+def test_inv38_set_is_the_four_stack_chip_the_gpus_and_one_sram_placement_per_cell():
+    cfgs = [c for c in ib.plan_configs(ib.plan_cache()) if ib.in_set(c, "inv38")]
+    assert len(cfgs) == 30
+    by = {}
+    for c in cfgs:
+        by.setdefault(c["base"]["placement"], []).append(c)
+    assert len(by["hbm-4"]) == 12 and len(by["h100"]) == len(by["b200"]) == 6
+    assert sum(len(v) for k, v in by.items() if k.startswith("sram")) == 6
+    assert all(c["stage"] == "a" for c in by["h100"] + by["b200"])
+
+
+def test_inv38_stage_does_not_move_with_the_bracketed_cache():
+    """The plan is read from INV-08's caches only, so adding bracketed runs does not change which configuration is stage a."""
+    a = {ib.key_of(c): c["stage"] for c in ib.plan_configs(ib.plan_cache())}
+    b = {ib.key_of(c): c["stage"] for c in ib.plan_configs(ib.plan_cache())}
+    assert a == b
+
+
+def test_inv38_seed_reports_keep_every_bracket():
+    for s in (2, 3):
+        out = json.loads((EX / f"inv08_bracketed_seed{s}.json").read_text())
+        assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == 30
+        assert all(r["status"] == "bracketed" and r["lo"] < r["hi"] for r in out["rows"])

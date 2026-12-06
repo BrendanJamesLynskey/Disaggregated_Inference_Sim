@@ -711,7 +711,7 @@ Rung R4, examples only; no simulator code changed. (1) `examples/usage_mix.py` r
 
 ## INV-08's design points with the bracketing probe (brief INV-36)
 
-`examples/inv08_bracketed.py` measures INV-08's shortlisted configurations again with the bracketing capacity probe of INV-19 (`capacity_bisect`): one seed, a run on each side of the largest session count that meets the latency target, a light-load run per configuration. Opt-in and additive: nothing in `memory_hierarchy.py` changes and INV-08's results are untouched. `--plan`, `--stage a|b`, `--models`, `--skip-heavy`, `--wait`, `--report` -> `examples/inv08_bracketed.json`. Tests: `tests/test_inv08_bracketed_inv36.py`. Results: `examples/results.md` section 43 and the Inference Architecture Lab's `results/investigation/inv36_inv08_bracketed.md`.
+`examples/inv08_bracketed.py` measures INV-08's shortlisted configurations again with the bracketing capacity probe of INV-19 (`capacity_bisect`): one seed, a run on each side of the largest session count that meets the latency target, a light-load run per configuration. Opt-in and additive: nothing in `memory_hierarchy.py` changes and INV-08's results are untouched. `--plan`, `--stage a|b`, `--models`, `--skip-heavy`, `--wait`, `--report` -> `examples/inv08_bracketed.json`. Tests: `tests/test_inv08_bracketed_inv36.py`. `--set inv38 --seed N` (INV-38): the four-stack chip, H100, B200 and the best SRAM placement of each cell again at seed N, `--report` -> `examples/inv08_bracketed_seedN.json`. Results: `examples/results.md` sections 43 and 44 and the Inference Architecture Lab's `results/investigation/inv36_inv08_bracketed.md`.
 
 ## Part of
 

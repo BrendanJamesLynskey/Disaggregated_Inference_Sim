@@ -4,6 +4,8 @@
     python examples/inv08_bracketed.py --stage a --wait      # the best configuration of each placement and baseline per cell
     python examples/inv08_bracketed.py --stage b --wait      # the other shortlisted configurations (KV placement pairs)
     python examples/inv08_bracketed.py --report              # examples/inv08_bracketed.json from the caches, no simulation
+    python examples/inv08_bracketed.py --set inv38 --seed 2 --wait   # INV-38: another seed of the four-stack chip, H100, B200 and the best SRAM placement per cell
+    python examples/inv08_bracketed.py --set inv38 --seed 2 --report # examples/inv08_bracketed_seed2.json
 
 Run it only while the machine has room (load under 6, more than 12 GB available; ``--wait`` polls) and under
 ``systemd-run --user --scope -p MemoryMax=6G nice -n 15``; at most 2 workers.
@@ -14,12 +16,17 @@ shortlist of the two best configurations of every placement per cell (stage 4's 
 and each configuration's capacity is found with INV-19's bracketing probe (``capacity_bisect.bisect_capacity``: the largest session count
 that meets the 90% latency target, a measured run on each side, ``score(extrapolate=False)``). The probe starts at INV-08's own session
 count (40, or 60 for ``agent-measured``) so that its cached run answers, and its low probes (16, 8, 4) answer where the counts coincide.
-One seed (``agentic.SEED`` = 1). A light-load run of every configuration (0.1 sessions/s, 12 sessions) gives the task latency of the
+Seed 1 (``agentic.SEED``) unless ``--seed N`` is given (INV-38: the ``seed`` key of a job changes the generated tasks and arrival times;
+seed 1 keeps the job without the key, so INV-36's cached runs answer). A light-load run of every configuration (0.1 sessions/s, 12 sessions) gives the task latency of the
 design when it is not loaded, the latency INV-20 reports.
 
 Stage a is the configuration of each placement that INV-08's probe scored cheapest (the one INV-08 reported; the screen's best when no
 probe met the target); stage b is the other shortlisted configuration of each placement, so that matched pairs of KV placement exist.
 Every bracket is appended to ``inv08_bracketed_brackets.jsonl`` at once. Opt-in and additive: nothing in ``memory_hierarchy.py`` changes.
+
+INV-38 (``--set inv38 --seed N``): the configurations that decide the four-stack chip against the best GPU, again at another seed: both shortlisted
+configurations of the four-stack chip (``hbm-4``), stage a of H100 and B200, and the configuration INV-36 found cheapest of the best SRAM placement
+of each cell (``INV38_SRAM``). The light-load run is skipped for a seed other than 1 (``--light`` makes it).
 """
 
 from __future__ import annotations
@@ -45,13 +52,19 @@ CACHE = HERE / "inv08_bracketed_cache.jsonl"
 BRACKETS = HERE / "inv08_bracketed_brackets.jsonl"
 OUT = HERE / "inv08_bracketed.json"
 PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv36.log")
+PROGRESS_INV38 = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv38.log")
 READ_ONLY = ["memory_hierarchy_cache.jsonl"]
 LIGHT_RATE, LIGHT_N = 0.1, 12
 HEAVY = ("sram-only", "sram+hbm-kv", "sram+lpddr-kv")      # brackets of hundreds of sessions: minutes a run
+# INV-38: the cheapest SRAM placement of each cell in INV-36 (simulator rule) and the configuration that gave it: (placement, sram_gib, kv)
+INV38_SRAM = {("llama3-8b", "agent"): ("sram-cache+hbm", 0.25, "native"), ("llama3-8b", "agent-measured"): ("sram-cache+hbm", 0.25, "native"),
+              ("llama3-70b", "agent"): ("sram+hbm-kv", 1.0, "native"), ("llama3-70b", "agent-measured"): ("sram+hbm-kv", 1.0, "park-host"),
+              ("mixtral-8x7b", "agent"): ("sram-cache+hbm", 0.25, "native"), ("mixtral-8x7b", "agent-measured"): ("sram-cache+hbm", 0.25, "native")}
+SEED_NOW = SEED          # the seed of this process (set by --seed)
 
 
 def say(msg: str) -> None:
-    with open(PROGRESS, "a") as f:
+    with open(PROGRESS if SEED_NOW == SEED else PROGRESS_INV38, "a") as f:
         f.write(f"{time.strftime('%F %T')} {msg}\n")
 
 
@@ -60,6 +73,14 @@ def make_cache() -> dict:
     for f in READ_ONLY:
         cache.update(load_cache(HERE / f))
     cache.update(load_cache(CACHE))
+    return cache
+
+
+def plan_cache() -> dict:
+    """INV-08's own caches only: the stage of a configuration (a: the one INV-08 reported) must not move as bracketed runs are added."""
+    cache: dict = {}
+    for f in READ_ONLY:
+        cache.update(load_cache(HERE / f))
     return cache
 
 
@@ -134,20 +155,39 @@ def label_of(c: dict) -> str:
 
 def key_of(c: dict) -> str:
     b = c["base"]
-    return f"{c['model']}|{c['preset']}|{b['placement']}|{b['sram_gib']}|{b['kv']}"
+    return f"{c['model']}|{c['preset']}|{b['placement']}|{b['sram_gib']}|{b['kv']}" + (f"|s{b['seed']}" if b.get("seed", SEED) != SEED else "")
+
+
+def with_seed(c: dict, seed: int) -> dict:
+    """The configuration with ``seed`` in its job (seed 1 is the job without the key, so the cached runs of INV-36 answer)."""
+    return c if seed == SEED else dict(c, base=dict(c["base"], seed=seed))
+
+
+def in_set(c: dict, which: str) -> bool:
+    if which == "all":
+        return True
+    if which == "inv38":
+        b = c["base"]
+        if b["placement"] == "hbm-4":
+            return True
+        if b["placement"] in mh.BASELINES:
+            return c["stage"] == "a"
+        want = INV38_SRAM.get((c["model"], c["preset"]))
+        return want is not None and (b["placement"], b["sram_gib"], b["kv"]) == want
+    raise ValueError(which)
 
 
 def run_one(arg: tuple) -> dict:
     """One bracket (one configuration), in a worker process; its light-load run is made with it."""
-    c, wait = arg
+    c, wait, light_run = arg
     cache = make_cache()
     run = Runner(cache, wait)
     t0 = time.time()
-    light = run(dict(c["base"], rate=LIGHT_RATE, n=LIGHT_N, stage=1))
+    light = run(dict(c["base"], rate=LIGHT_RATE, n=LIGHT_N, stage=1)) if light_run else {"error": "not run"}
     n0 = PARETO_N[c["preset"]]
     res = cb.bisect_capacity(run, c["base"], n0=n0)
     rec = res["record"]
-    out = {"key": key_of(c), "stage": c["stage"], "model": c["model"], "preset": c["preset"], "placement": c["base"]["placement"],
+    out = {"key": key_of(c), "seed": c["base"].get("seed", SEED), "stage": c["stage"], "model": c["model"], "preset": c["preset"], "placement": c["base"]["placement"],
            "sram_gib": c["base"]["sram_gib"], "kv": c["base"]["kv"], "n0": n0, "status": res["status"], "lo": res["lo"], "hi": res["hi"],
            "runs": res["runs"], "simulated": run.n_sim, "seconds": round(time.time() - t0, 1),
            "light": {k: light.get(k) for k in ("latency_p50", "latency_p95", "tok_s_user_p50", "success_rate", "slo_attainment")} if "error" not in light else {}}
@@ -165,10 +205,11 @@ def load_brackets() -> dict:
     return out
 
 
-def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str] | None = None, skip_heavy: bool = False) -> None:
+def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str] | None = None, skip_heavy: bool = False,
+             which: str = "all", seed: int = SEED, light_run: bool = True, placements: list[str] | None = None) -> None:
     cache = make_cache()
-    cfgs = [c for c in plan_configs(cache) if stage in ("all", c["stage"]) and (not models or c["model"] in models)
-            and not (skip_heavy and c["placement"] in HEAVY)]
+    cfgs = [with_seed(c, seed) for c in plan_configs(plan_cache()) if stage in ("all", c["stage"]) and (not models or c["model"] in models)
+            and not (skip_heavy and c["placement"] in HEAVY) and in_set(c, which) and (not placements or c["placement"] in placements)]
     done = load_brackets()
     todo = [c for c in cfgs if key_of(c) not in done]
     if plan:
@@ -181,7 +222,7 @@ def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str]
     say(f"plan stage {stage}: {len(cfgs)} configurations, {len(cfgs) - len(todo)} done, {len(todo)} to run, {workers} workers")
     t0, n, sims = time.time(), 0, 0
     with ProcessPoolExecutor(max_workers=min(workers, 2)) as ex:
-        futs = [ex.submit(run_one, (c, wait)) for c in todo]
+        futs = [ex.submit(run_one, (c, wait, light_run)) for c in todo]
         for f in as_completed(futs):
             r = f.result()
             n += 1
@@ -192,6 +233,8 @@ def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str]
 # ───────────────────────────────────────────────────────── report ──
 def record_at(cache: dict, b: dict, n: int) -> dict | None:
     base = dict(model=b["model"], preset=b["preset"], placement=b["placement"], sram_gib=b["sram_gib"], kv=b["kv"])
+    if b.get("seed", SEED) != SEED:
+        base["seed"] = b["seed"]
     return cache.get(job_id(cb.probe_job(base, n, b["n0"])))
 
 
@@ -226,12 +269,12 @@ def row_of_bracket(cache: dict, b: dict) -> dict:
     return row
 
 
-def build() -> dict:
+def build(seed: int = SEED) -> dict:
     cache = make_cache()
-    done = load_brackets()
+    done = {k: b for k, b in load_brackets().items() if b.get("seed", SEED) == seed}
     rows = [row_of_bracket(cache, b) for b in sorted(done.values(), key=lambda b: b["key"])]
-    new = load_cache(CACHE)
-    meta = {"rung": "R4 (system-level simulation; nothing measured on hardware)", "seed": SEED, "probe": "bracketing probe (capacity_bisect), tolerance "
+    new = {i: r for i, r in load_cache(CACHE).items() if r.get("job", {}).get("seed", SEED) == seed}
+    meta = {"rung": "R4 (system-level simulation; nothing measured on hardware)", "seed": seed, "probe": "bracketing probe (capacity_bisect), tolerance "
             f"{cb.TOL:g}, at most {cb.MAX_RUNS} runs per bracket", "stack": mh.STACK, "slo_target": mh.SLO_TARGET, "models": list(mh.MODELS),
             "presets": mh.PRESETS, "placements": mh.PLACEMENTS, "baselines": mh.BASELINES, "n_brackets": len(rows),
             "n_bracketed": sum(1 for r in rows if r["status"] == "bracketed"), "n_unbracketed": sum(1 for r in rows if r["status"] == "unbracketed"),
@@ -241,7 +284,8 @@ def build() -> dict:
                                       "max": max((r["simulated"] for r in rows), default=None)},
             "assumptions": rep.ASSUMPTIONS}
     data = {"meta": meta, "rows": rows}
-    OUT.write_text(json.dumps(clean(data), indent=1, sort_keys=True) + "\n")
+    out = OUT if seed == SEED else OUT.with_name(f"inv08_bracketed_seed{seed}.json")
+    out.write_text(json.dumps(clean(data), indent=1, sort_keys=True) + "\n")
     return data
 
 
@@ -252,13 +296,21 @@ def main() -> None:
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--models", default="", help="only these models (comma list), e.g. llama3-8b for the cheap KV-pair stage")
     ap.add_argument("--skip-heavy", action="store_true", help="leave out the placements whose brackets run to hundreds of sessions")
+    ap.add_argument("--set", default="all", choices=["all", "inv38"], help="inv38: the four-stack chip, H100, B200 and the best SRAM placement per cell")
+    ap.add_argument("--seed", type=int, default=SEED, help="workload seed (INV-38); 1 is INV-36's")
+    ap.add_argument("--light", action="store_true", help="make the light-load run also for a seed other than 1")
+    ap.add_argument("--placements", default="", help="only these placements (comma list)")
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
+    global SEED_NOW
+    SEED_NOW = a.seed
     if a.report:
-        build()
+        build(a.seed)
         return
-    main_run(a.stage, a.workers, a.wait, a.plan, [m for m in a.models.split(",") if m], a.skip_heavy)
+    stage = "all" if a.set == "inv38" and a.stage == "a" else a.stage
+    main_run(stage, a.workers, a.wait, a.plan, [m for m in a.models.split(",") if m], a.skip_heavy, a.set, a.seed,
+             a.seed == SEED or a.light, [p for p in a.placements.split(",") if p])
 
 
 if __name__ == "__main__":
