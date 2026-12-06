@@ -1,0 +1,265 @@
+"""INV-08's design points re-run with the bracketing capacity probe (brief INV-36).
+
+    python examples/inv08_bracketed.py --plan                # what would run: configurations, cached runs, no simulation
+    python examples/inv08_bracketed.py --stage a --wait      # the best configuration of each placement and baseline per cell
+    python examples/inv08_bracketed.py --stage b --wait      # the other shortlisted configurations (KV placement pairs)
+    python examples/inv08_bracketed.py --report              # examples/inv08_bracketed.json from the caches, no simulation
+
+Run it only while the machine has room (load under 6, more than 12 GB available; ``--wait`` polls) and under
+``systemd-run --user --scope -p MemoryMax=6G nice -n 15``; at most 2 workers.
+
+Method. Rung R4 (the system-level simulator; nothing measured on hardware). INV-08's screen (``memory_hierarchy.py``: 3 models x 2 agent
+workloads, seven weight placements of one generic chip family, H100 and B200, INV-06's best software stack on) is not repeated: its
+shortlist of the two best configurations of every placement per cell (stage 4's jobs, speculative variants left out) is taken as it is,
+and each configuration's capacity is found with INV-19's bracketing probe (``capacity_bisect.bisect_capacity``: the largest session count
+that meets the 90% latency target, a measured run on each side, ``score(extrapolate=False)``). The probe starts at INV-08's own session
+count (40, or 60 for ``agent-measured``) so that its cached run answers, and its low probes (16, 8, 4) answer where the counts coincide.
+One seed (``agentic.SEED`` = 1). A light-load run of every configuration (0.1 sessions/s, 12 sessions) gives the task latency of the
+design when it is not loaded, the latency INV-20 reports.
+
+Stage a is the configuration of each placement that INV-08's probe scored cheapest (the one INV-08 reported; the screen's best when no
+probe met the target); stage b is the other shortlisted configuration of each placement, so that matched pairs of KV placement exist.
+Every bracket is appended to ``inv08_bracketed_brackets.jsonl`` at once. Opt-in and additive: nothing in ``memory_hierarchy.py`` changes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "src"))
+import capacity_bisect as cb  # noqa: E402
+import memory_hierarchy as mh  # noqa: E402
+import memory_hierarchy_report as rep  # noqa: E402
+from agentic import PARETO_N, SEED, clean, job_id, load_cache  # noqa: E402
+
+CACHE = HERE / "inv08_bracketed_cache.jsonl"
+BRACKETS = HERE / "inv08_bracketed_brackets.jsonl"
+OUT = HERE / "inv08_bracketed.json"
+PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv36.log")
+READ_ONLY = ["memory_hierarchy_cache.jsonl"]
+LIGHT_RATE, LIGHT_N = 0.1, 12
+HEAVY = ("sram-only", "sram+hbm-kv", "sram+lpddr-kv")      # brackets of hundreds of sessions: minutes a run
+
+
+def say(msg: str) -> None:
+    with open(PROGRESS, "a") as f:
+        f.write(f"{time.strftime('%F %T')} {msg}\n")
+
+
+def make_cache() -> dict:
+    cache: dict = {}
+    for f in READ_ONLY:
+        cache.update(load_cache(HERE / f))
+    cache.update(load_cache(CACHE))
+    return cache
+
+
+def _append(path: Path, obj: dict) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(obj) + "\n").encode())
+    finally:
+        os.close(fd)
+
+
+class Runner:
+    """A cached simulation shared by processes through the append-only cache file."""
+
+    def __init__(self, cache: dict, wait: bool):
+        self.cache, self.wait, self.recent, self.n_sim = cache, wait, [], 0
+
+    def __call__(self, job: dict) -> dict:
+        jid = job_id(job)
+        if jid in self.cache:
+            return self.cache[jid]
+        if self.wait:
+            from agentic import wait_for_room
+            wait_for_room(6 * 3600, lambda m: None, self.recent)
+        _, r = mh.worker(job)
+        self.cache[jid] = r
+        _append(CACHE, {"id": jid, "result": clean(r)})
+        self.recent.append((time.time(), r.get("seconds", 0.0)))
+        self.n_sim += 1
+        return r
+
+
+# ───────────────────────────────────────────────────────── the configurations ──
+def base_of(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k not in ("rate", "n", "stage")}
+
+
+def plan_configs(cache: dict | None = None) -> list[dict]:
+    """[{cell, stage, base, label}]: INV-08's shortlisted configurations (primary software stack), stage a (the one INV-08 reported per
+    placement) first. ``base`` is a job without rate, n and stage."""
+    cache = cache or make_cache()
+    j1 = mh.stage1_jobs(False)
+    sl = mh.shortlist(cache, j1, top=2)
+    s4 = rep.gather(cache, 4)
+    for k, v in rep.gather(cache, 5).items():
+        s4.setdefault(k, []).extend(v)
+    out = []
+    for (model, preset), items in sorted(sl.items()):
+        items = [j for j in items if j.get("stack", mh.STACK) == mh.STACK]
+        best = rep.best_per_placement(s4, model, preset)          # placement -> (cost, key, rec, score) as INV-08 reported it
+        by_plc: dict[str, list[dict]] = {}
+        for j in items:
+            by_plc.setdefault(j["placement"], []).append(j)
+        for plc, js in by_plc.items():
+            reported = best.get(plc)
+            first = None
+            if reported is not None:
+                k = reported[1]
+                first = next((j for j in js if (j["sram_gib"], j["kv"]) == (k[3], k[4])), None)
+            first = first or js[0]
+            for j in js:
+                out.append(dict(model=model, preset=preset, placement=plc, stage="a" if j is first else "b", base=base_of(j)))
+    out.sort(key=lambda c: (c["stage"], c["model"], c["preset"], c["placement"]))
+    return out
+
+
+def label_of(c: dict) -> str:
+    b = c["base"]
+    sz = f" {b['sram_gib']:g} GiB" if b.get("sram_gib") else ""
+    return f"{c['model']}|{c['preset']}|{b['placement']}{sz}|KV {b['kv']}"
+
+
+def key_of(c: dict) -> str:
+    b = c["base"]
+    return f"{c['model']}|{c['preset']}|{b['placement']}|{b['sram_gib']}|{b['kv']}"
+
+
+def run_one(arg: tuple) -> dict:
+    """One bracket (one configuration), in a worker process; its light-load run is made with it."""
+    c, wait = arg
+    cache = make_cache()
+    run = Runner(cache, wait)
+    t0 = time.time()
+    light = run(dict(c["base"], rate=LIGHT_RATE, n=LIGHT_N, stage=1))
+    n0 = PARETO_N[c["preset"]]
+    res = cb.bisect_capacity(run, c["base"], n0=n0)
+    rec = res["record"]
+    out = {"key": key_of(c), "stage": c["stage"], "model": c["model"], "preset": c["preset"], "placement": c["base"]["placement"],
+           "sram_gib": c["base"]["sram_gib"], "kv": c["base"]["kv"], "n0": n0, "status": res["status"], "lo": res["lo"], "hi": res["hi"],
+           "runs": res["runs"], "simulated": run.n_sim, "seconds": round(time.time() - t0, 1),
+           "light": {k: light.get(k) for k in ("latency_p50", "latency_p95", "tok_s_user_p50", "success_rate", "slo_attainment")} if "error" not in light else {}}
+    _append(BRACKETS, out)
+    return out
+
+
+def load_brackets() -> dict:
+    out = {}
+    if BRACKETS.exists():
+        for line in BRACKETS.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                out[r["key"]] = r
+    return out
+
+
+def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str] | None = None, skip_heavy: bool = False) -> None:
+    cache = make_cache()
+    cfgs = [c for c in plan_configs(cache) if stage in ("all", c["stage"]) and (not models or c["model"] in models)
+            and not (skip_heavy and c["placement"] in HEAVY)]
+    done = load_brackets()
+    todo = [c for c in cfgs if key_of(c) not in done]
+    if plan:
+        print(f"{len(cfgs)} configurations (stage {stage}), {len(cfgs) - len(todo)} bracketed, {len(todo)} to run")
+        for c in todo[:200]:
+            n0 = PARETO_N[c["preset"]]
+            cached = [n for n in (4, 8, 16, 40, 60, 20, 30) if job_id(cb.probe_job(c["base"], n, n0)) in cache]
+            print(" ", label_of(c), "cached probe counts:", cached)
+        return
+    say(f"plan stage {stage}: {len(cfgs)} configurations, {len(cfgs) - len(todo)} done, {len(todo)} to run, {workers} workers")
+    t0, n, sims = time.time(), 0, 0
+    with ProcessPoolExecutor(max_workers=min(workers, 2)) as ex:
+        futs = [ex.submit(run_one, (c, wait)) for c in todo]
+        for f in as_completed(futs):
+            r = f.result()
+            n += 1
+            sims += r["simulated"]
+            say(f"{r['key']}: {r['status']} lo {r['lo']} hi {r['hi']}, {r['simulated']} new runs, {r['seconds']:.0f} s [{n} of {len(todo)}, {sims} simulator runs so far, {time.time() - t0:.0f} s]")
+
+
+# ───────────────────────────────────────────────────────── report ──
+def record_at(cache: dict, b: dict, n: int) -> dict | None:
+    base = dict(model=b["model"], preset=b["preset"], placement=b["placement"], sram_gib=b["sram_gib"], kv=b["kv"])
+    return cache.get(job_id(cb.probe_job(base, n, b["n0"])))
+
+
+CASES = [(n, kw) for n, kw in rep.CASES if n not in ("busy limit 50%", "busy limit 90%", "ideal pipeline overlap (bound)")]
+
+
+def row_of_bracket(cache: dict, b: dict) -> dict:
+    """The JSON row of one bracket: the measured record at ``lo`` scored with no extrapolation, and the point on the other side."""
+    out = {k: b[k] for k in ("key", "stage", "model", "preset", "placement", "sram_gib", "kv", "n0", "status", "lo", "hi", "runs", "simulated")}
+    out["light"] = b.get("light") or {}
+    if b["lo"] is None:
+        out["meets_latency_target"] = False
+        out["usd_per_task"] = None
+        return out
+    rec = record_at(cache, b, b["lo"])
+    k = (b["model"], b["preset"], b["placement"], b["sram_gib"], b["kv"], mh.STACK)
+    s = mh.score(rec, extrapolate=False)
+    row = rep.row_of(k, rec, s)
+    row.pop("capacity_scale", None)
+    row.update(out)
+    row["sessions_at_probe"] = rec["concurrent_sessions"]
+    row["probe_sessions_requested"] = b["lo"]
+    row["usd_capital_per_task_rule"] = s.get("usd_capital")
+    row["recost"] = {}
+    for name, kw in CASES:
+        sc = mh.score(rec, extrapolate=False, **kw)
+        row["recost"][name] = None if math.isnan(sc["usd_total"]) else sc["usd_total"]
+    if b["hi"] is not None:
+        r2 = record_at(cache, b, b["hi"])
+        if r2 is not None and "error" not in r2:
+            row["first_miss"] = {"n": b["hi"], "slo": r2["slo_attainment"], "sessions_in_progress": r2["concurrent_sessions"]}
+    return row
+
+
+def build() -> dict:
+    cache = make_cache()
+    done = load_brackets()
+    rows = [row_of_bracket(cache, b) for b in sorted(done.values(), key=lambda b: b["key"])]
+    new = load_cache(CACHE)
+    meta = {"rung": "R4 (system-level simulation; nothing measured on hardware)", "seed": SEED, "probe": "bracketing probe (capacity_bisect), tolerance "
+            f"{cb.TOL:g}, at most {cb.MAX_RUNS} runs per bracket", "stack": mh.STACK, "slo_target": mh.SLO_TARGET, "models": list(mh.MODELS),
+            "presets": mh.PRESETS, "placements": mh.PLACEMENTS, "baselines": mh.BASELINES, "n_brackets": len(rows),
+            "n_bracketed": sum(1 for r in rows if r["status"] == "bracketed"), "n_unbracketed": sum(1 for r in rows if r["status"] == "unbracketed"),
+            "n_no_pass": sum(1 for r in rows if r["status"] == "no-pass"), "new_runs_in_cache": len(new),
+            "new_runs_by_stage": {s: sum(1 for r in new.values() if r.get("job", {}).get("stage") == s) for s in (1, 4, 5)},
+            "runs_used_per_bracket": {"median": sorted(r["simulated"] for r in rows)[len(rows) // 2] if rows else None,
+                                      "max": max((r["simulated"] for r in rows), default=None)},
+            "assumptions": rep.ASSUMPTIONS}
+    data = {"meta": meta, "rows": rows}
+    OUT.write_text(json.dumps(clean(data), indent=1, sort_keys=True) + "\n")
+    return data
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stage", default="a", choices=["a", "b", "all"])
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--wait", action="store_true")
+    ap.add_argument("--models", default="", help="only these models (comma list), e.g. llama3-8b for the cheap KV-pair stage")
+    ap.add_argument("--skip-heavy", action="store_true", help="leave out the placements whose brackets run to hundreds of sessions")
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    a = ap.parse_args()
+    if a.report:
+        build()
+        return
+    main_run(a.stage, a.workers, a.wait, a.plan, [m for m in a.models.split(",") if m], a.skip_heavy)
+
+
+if __name__ == "__main__":
+    main()

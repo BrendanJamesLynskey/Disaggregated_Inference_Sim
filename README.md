@@ -709,6 +709,10 @@ Rung R4, examples only; no simulator code changed. (1) `examples/usage_mix.py` r
 
 `examples/load_release.py` records one row per step of one instance (start, chip busy seconds, compute and memory joules, chips, decode rows, prefill tokens, prompts finishing) for the capacity-first and speed-first chips at Llama-3-70B and 8B on the measured interactive and TraceLab interactive workloads, at INV-26's and INV-28's capacity counts and at light load (`--plan`, `--run`; about 2.5 minutes), run-length encoded, into `examples/load_release_raw.json` (git-ignored; the Lab keeps the copy `results/investigation/inv32_raw.json`). Rung R4 (simulation; nothing measured). No library code changes: the script wraps three cost-model methods, `ScheduledInstance.sched_step` and `Instance.account_power` read-only, so a run with the wrappers times exactly what one without them does. The lab repository's `scripts/inv32_load_release.py` turns the log into core-rail current steps.
 
+## INV-08's design points with the bracketing probe (brief INV-36)
+
+`examples/inv08_bracketed.py` measures INV-08's shortlisted configurations again with the bracketing capacity probe of INV-19 (`capacity_bisect`): one seed, a run on each side of the largest session count that meets the latency target, a light-load run per configuration. Opt-in and additive: nothing in `memory_hierarchy.py` changes and INV-08's results are untouched. `--plan`, `--stage a|b`, `--models`, `--skip-heavy`, `--wait`, `--report` -> `examples/inv08_bracketed.json`. Tests: `tests/test_inv08_bracketed_inv36.py`. Results: `examples/results.md` section 43 and the Inference Architecture Lab's `results/investigation/inv36_inv08_bracketed.md`.
+
 ## Part of
 
 The [LLM Inference Simulators](https://github.com/BrendanJamesLynskey/LLM_Hub_Inference_Simulators)
