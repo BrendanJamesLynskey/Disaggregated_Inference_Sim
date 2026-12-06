@@ -170,6 +170,42 @@ def run_one(arg: tuple) -> tuple:
     return key, v, k, r
 
 
+def keeps(r: dict, ref: dict) -> bool:
+    """The Lab's rule (scripts/inv37_host_cpu.py): at most 1 point fewer calls meeting the target and 2% longer tasks than the cell's 64-core main run, and the device waiting for the host at most 1% of its time."""
+    return (ref["slo_attainment"] - r["slo_attainment"] <= 0.01 + 1e-12
+            and r["inv25"]["task_s"]["latency"] / ref["inv25"]["task_s"]["latency"] - 1 <= 0.02 and r["inv37"]["step_stall_share_of_device_time"] <= 0.01)
+
+
+EXTEND = {"sync": (16,), "x4": (16, 32, 64), "stress": (32, 64), "tools": (128, 256)}   # counts tried, in order, while a cell still loses capacity
+
+
+def extend_cell(arg: tuple) -> list:
+    """Per cell: for each variant, run the next larger core count while the cell does not keep capacity at the largest count run so far."""
+    cell, wait = arg
+    out = []
+    cache = load_cache(CACHE)
+    ref = cache[job_id(host_job(cell["job"], "main", 64))]
+    for v, counts in EXTEND.items():
+        have = [k for k in sorted(set(PLAN[v]) | set(counts)) if job_id(host_job(cell["job"], v, k)) in cache]
+        if not have or keeps(cache[job_id(host_job(cell["job"], v, max(have)))], ref):
+            continue
+        for k in counts:
+            if k <= max(have):
+                continue
+            job = host_job(cell["job"], v, k)
+            if wait:
+                from agentic import wait_for_room
+                wait_for_room(6 * 3600, lambda m: say(f"wait: {m}"))
+            jid, r = worker(job)
+            rb._append(CACHE, {"id": jid, "result": clean(r)})
+            cache[jid] = clean(r)
+            out.append((cell["key"], v, k, r.get("slo_attainment")))
+            say(f"extend {cell['key']} {v} {k}: slo {r.get('slo_attainment')}")
+            if keeps(cache[jid], ref):
+                break
+    return out
+
+
 def report() -> None:
     cache = rb.make_cache()
     mine = load_cache(CACHE)
@@ -178,12 +214,12 @@ def report() -> None:
         base = cache.get(c["base_id"])
         entry = dict(key=c["key"], size=c["size"], system=c["system"], workload=c["workload"], sessions=c["n"], base=rb.slim(base), runs={})
         for v in VARIANTS:
-            for k in PLAN[v]:
+            for k in sorted(set(PLAN[v]) | set(EXTEND.get(v, ()))):
                 rec = mine.get(job_id(host_job(c["job"], v, k)))
                 if rec is not None:
                     entry["runs"][f"{v}|{k}"] = rb.slim(rec) | {"inv37": rec.get("inv37")}
         rows.append(entry)
-    meta = dict(rung="R4 (system-level simulation; nothing measured on hardware)", base_host=BASE, variants=VARIANTS, plan={k: list(v) for k, v in PLAN.items()},
+    meta = dict(rung="R4 (system-level simulation; nothing measured on hardware)", base_host=BASE, variants=VARIANTS, plan={k: list(v) for k, v in PLAN.items()}, extend={k: list(v) for k, v in EXTEND.items()},
                 cores_unit="host cores per 8 accelerators", slo_target=mh.SLO_TARGET, runs=len(mine))
     OUT.write_text(json.dumps({"meta": meta, "cells": rows}, indent=1, default=str))
     print(f"{len(rows)} cells, {len(mine)} runs -> {OUT}")
@@ -198,9 +234,15 @@ def main() -> None:
     ap.add_argument("--variants", default=",".join(VARIANTS))
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--extend", action="store_true", help="after the plan: larger core counts for the cells that still lose capacity (sync, x4, stress, tools)")
     a = ap.parse_args()
     if a.report:
         report()
+        return
+    if a.extend:
+        with ProcessPoolExecutor(max_workers=min(a.workers, 2)) as ex:
+            n = sum(len(x) for x in ex.map(extend_cell, [(c, a.wait) for c in cells() if not a.only or c["size"] in a.only.split(",")]))
+        say(f"extend: {n} runs")
         return
     done = load_cache(CACHE)
     t = todo(done, set(a.only.split(",")) - {""}, a.variants.split(","))
