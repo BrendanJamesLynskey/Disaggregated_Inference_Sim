@@ -56,6 +56,7 @@ CACHE = HERE / "usage_mix_cache.jsonl"
 BRACKETS = HERE / "usage_mix_brackets.jsonl"
 OUT = HERE / "usage_mix.json"
 KV = HERE / "usage_mix_kv.jsonl"
+KV_RUN = HERE / "usage_mix_kv_run.jsonl"
 PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv24.log")
 INT, UNA, SUB = "agent-timed-public-interactive", "agent-timed-public-unattended", "agent-measured-subagent"
 AUTHOR = "agent-measured"                       # the author's interactive preset
@@ -157,6 +158,38 @@ def register_mixes() -> None:
 
 
 # ───────────────────────────────────────────────────────── simulation with extras ──
+def demand_run(res) -> dict:
+    """KV the sessions hold, over the whole run instead of the steady window (INV-30). A capacity-point run is a burst of sessions that all start together,
+    so its steady window (``mh.steady_window``) covers only the first minutes of sessions that live for tens of minutes: the contexts in it are the early
+    ones (about a third of a session's average). Here the time share of sessions waiting for a tool, and the context a waiting or running session holds,
+    are weighted over every session's whole life (first arrival to last finish), which does not depend on how the load was offered."""
+    bpt = res.cfg.model.kv_bytes_per_token
+    by_rid = {q.rid: q for q in res.requests}
+    life: dict = {}
+    a_tok = w_tok = act_s = wait_s = 0.0
+    for q in res.requests:
+        if q.finish is None:
+            continue
+        lo_, hi_ = life.get(q.task, (q.arrival, q.finish))
+        life[q.task] = (min(lo_, q.arrival), max(hi_, q.finish))
+        a_tok += (q.prompt_len + q.output_len / 2) * (q.finish - q.arrival)
+        act_s += q.finish - q.arrival
+        pq = by_rid.get(q.after) if q.after is not None else None
+        if pq is not None and pq.finish is not None and q.arrival > pq.finish:
+            w_tok += (pq.prompt_len + pq.output_len) * (q.arrival - pq.finish)
+            wait_s += q.arrival - pq.finish
+    sess_s = sum(h - l for l, h in life.values())
+    gb_wait = w_tok / wait_s * bpt / 1e9 if wait_s else None
+    gb_act = a_tok / act_s * bpt / 1e9 if act_s else None
+    share_w = wait_s / sess_s if sess_s else None
+    share_a = act_s / sess_s if sess_s else None
+    return {"gb_per_waiting_session": gb_wait, "gb_per_active_request": gb_act, "waiting_share_of_session_time": share_w,
+            "active_requests_per_session": share_a,
+            "waiting_gb_per_100_sessions": 100 * share_w * gb_wait if gb_wait is not None and share_w is not None else None,
+            "active_gb_per_100_sessions": 100 * share_a * gb_act if gb_act is not None and share_a is not None else None,
+            "waiting_context_tokens": w_tok / wait_s if wait_s else None, "sessions": len(life)}
+
+
 def extras(res, rec: dict) -> dict:
     insts = res.instances
     bpt = res.cfg.model.kv_bytes_per_token
@@ -198,7 +231,7 @@ def extras(res, rec: dict) -> dict:
     span = hi - lo
     demand = {"active_gb": a_tok * bpt / 1e9 / span, "waiting_gb": w_tok * bpt / 1e9 / span, "active_requests": act_s / span, "sessions_waiting": wait_s / span,
               "window": [lo, hi]}
-    return {"kv_demand": demand, "kv_total_gb": total_gb, "kv_in_use_gb_window": in_use, "kv_parked_gb_busy_mean": parked, "kv_bytes_per_token": bpt,
+    return {"kv_demand": demand, "kv_demand_run": demand_run(res), "kv_total_gb": total_gb, "kv_in_use_gb_window": in_use, "kv_parked_gb_busy_mean": parked, "kv_bytes_per_token": bpt,
             "static_j_gate0": s0, "static_j_gate50": s5, "dynamic_j": dyn, "horizon_s": H,
             "idle_frac": 1.0 - sum(i.busy for i in insts) / len(insts) / H}
 
@@ -445,6 +478,36 @@ def run_kv_task(arg: tuple) -> dict:
     return out
 
 
+def run_kv_run_task(arg: tuple) -> dict:
+    """Re-simulate the capacity-point run of one mix bracket and record the whole-run KV demand (``kv_demand_run``); timing is unchanged (INV-30)."""
+    rec, wait = arg
+    if wait:
+        agentic.wait_for_room(6 * 3600, lambda m: None, [])
+    cell = cell_of(rec["preset"], rec["size"])
+    base = pa.base_of(cell, rec["design"], {"preset": rec["preset"]}, rec["seed"])
+    job = cb.probe_job(base, rec["lo"])
+    _, r = measure_ext(job)
+    ex = r.get("extra24") or {}
+    out = {"key": rec["key"], "kv_demand_run": ex.get("kv_demand_run"), "kv_bytes_per_token": ex.get("kv_bytes_per_token"),
+           "same_run": abs((r.get("concurrent_sessions") or 0) - (rec.get("sessions_in_progress") or 0)) < 1e-6}
+    cm._append(KV_RUN, out)
+    return out
+
+
+def run_kv_run(workers: int, wait: bool, only: list[str]) -> None:
+    done = set()
+    if KV_RUN.exists():
+        done = {json.loads(l)["key"] for l in KV_RUN.read_text().splitlines() if l.strip()}
+    todo = [r for r in load_brackets().values() if r["status"] == "bracketed" and r["preset"] in MIXES and r["key"] not in done and (not only or r["preset"] in only)]
+    todo.sort(key=lambda r: (r["design"] != "capacity", r["key"]))
+    say("kvrun", f"{len(todo)} capacity-point runs to re-simulate for the whole-run KV demand", 0, len(todo))
+    n = 0
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(run_kv_run_task, [(t, wait) for t in todo]):
+            n += 1
+            say("kvrun", f"{r['key']} same run: {r['same_run']}", n, len(todo))
+
+
 def run_kv(workers: int, wait: bool) -> None:
     done = {}
     if KV.exists():
@@ -549,6 +612,12 @@ def merge_kv(done: dict) -> dict:
                 r = json.loads(line)
                 if r["key"] in done and r.get("extra24"):
                     done[r["key"]] = dict(done[r["key"]], extra24=dict(done[r["key"]].get("extra24") or {}, **r["extra24"]))
+    if KV_RUN.exists():                                    # the whole-run KV demand (INV-30), where it was re-simulated
+        for line in KV_RUN.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                if r["key"] in done and r.get("kv_demand_run"):
+                    done[r["key"]] = dict(done[r["key"]], extra24=dict(done[r["key"]].get("extra24") or {}, kv_demand_run=r["kv_demand_run"]))
     return done
 
 
@@ -569,7 +638,7 @@ def build() -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", default="", choices=["", "s6", "brackets", "kv", "steady"])
+    ap.add_argument("--phase", default="", choices=["", "s6", "brackets", "kv", "steady", "kvrun"])
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--only", default="", help="comma list of presets (brackets) or presets (s6)")
@@ -591,6 +660,8 @@ def main() -> None:
         run_kv(min(a.workers, 2), a.wait)
     elif a.phase == "steady":
         run_steady(min(a.workers, 2), a.wait)
+    elif a.phase == "kvrun":
+        run_kv_run(min(a.workers, 2), a.wait, only)
 
 
 if __name__ == "__main__":

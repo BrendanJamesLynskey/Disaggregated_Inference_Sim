@@ -2698,6 +2698,16 @@
       136.78204920924304
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 644.3951183564066,
+     "active_requests_per_session": 0.6397942062456417,
+     "gb_per_active_request": 10.071912375352122,
+     "gb_per_waiting_session": 11.337970527425558,
+     "sessions": 42,
+     "waiting_context_tokens": 69201.48026993139,
+     "waiting_gb_per_100_sessions": 416.5695283055224,
+     "waiting_share_of_session_time": 0.36741101707565493
+    },
     "kv_in_use_gb_window": 105.60645802666667,
     "kv_parked_gb_busy_mean": 1.5070169014488586,
     "kv_total_gb": 236.18650112,
@@ -2815,6 +2825,16 @@
       10.804249178159822,
       167.51476238362036
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 532.4841957939349,
+     "active_requests_per_session": 0.558725253371246,
+     "gb_per_active_request": 9.530340584769037,
+     "gb_per_waiting_session": 10.899430142559956,
+     "sessions": 1120,
+     "waiting_context_tokens": 66524.84217871066,
+     "waiting_gb_per_100_sessions": 486.5310379272756,
+     "waiting_share_of_session_time": 0.4463820874703122
     },
     "kv_in_use_gb_window": 3040.207679803077,
     "kv_parked_gb_busy_mean": 65.52883327867632,
@@ -3108,6 +3128,16 @@
       173.214475004763
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 674.8954791822212,
+     "active_requests_per_session": 0.6505409272520583,
+     "gb_per_active_request": 10.374373861964976,
+     "gb_per_waiting_session": 11.394006711002529,
+     "sessions": 42,
+     "waiting_context_tokens": 69543.4979919588,
+     "waiting_gb_per_100_sessions": 405.67218479339573,
+     "waiting_share_of_session_time": 0.35603997354298705
+    },
     "kv_in_use_gb_window": 116.41342533530865,
     "kv_parked_gb_busy_mean": 1.531988052087255,
     "kv_total_gb": 236.18650112,
@@ -3226,6 +3256,16 @@
       108.2708792785506
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 601.9086074946475,
+     "active_requests_per_session": 0.75594738081592,
+     "gb_per_active_request": 7.962308260728239,
+     "gb_per_waiting_session": 9.448217839040638,
+     "sessions": 55,
+     "waiting_context_tokens": 57667.34520898827,
+     "waiting_gb_per_100_sessions": 233.9129165834893,
+     "waiting_share_of_session_time": 0.24757358537707105
+    },
     "kv_in_use_gb_window": 125.24560885551021,
     "kv_parked_gb_busy_mean": 2.305967146951659,
     "kv_total_gb": 236.18650112,
@@ -3336,6 +3376,16 @@
       10.827440359829378,
       163.42250761216908
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 530.7108653060017,
+     "active_requests_per_session": 0.5452322885647554,
+     "gb_per_active_request": 9.733665383299671,
+     "gb_per_waiting_session": 10.814408265175793,
+     "sessions": 1040,
+     "waiting_context_tokens": 66005.9098216296,
+     "waiting_gb_per_100_sessions": 497.17686914550785,
+     "waiting_share_of_session_time": 0.4597356202525668
     },
     "kv_in_use_gb_window": 2885.6357252042103,
     "kv_parked_gb_busy_mean": 57.93587244254758,
@@ -3535,6 +3585,16 @@
       77.06512911731971
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 490.51436074440375,
+     "active_requests_per_session": 0.6165870443452788,
+     "gb_per_active_request": 7.955314099491906,
+     "gb_per_waiting_session": 9.87212405943812,
+     "sessions": 1040,
+     "waiting_context_tokens": 60254.663448718995,
+     "waiting_gb_per_100_sessions": 390.8705144652716,
+     "waiting_share_of_session_time": 0.3959335520014913
+    },
     "kv_in_use_gb_window": 1998.841724431515,
     "kv_parked_gb_busy_mean": 59.979651493587234,
     "kv_total_gb": 12095.99524864,
@@ -3673,6 +3733,16 @@
       10.597449113875111,
       37.833862757159544
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 499.61462572461306,
+     "active_requests_per_session": 0.649195010970291,
+     "gb_per_active_request": 7.695909815725261,
+     "gb_per_waiting_session": 8.375977263057253,
+     "sessions": 340,
+     "waiting_context_tokens": 51122.90809971468,
+     "waiting_gb_per_100_sessions": 311.0052083023116,
+     "waiting_share_of_session_time": 0.37130617542864947
     },
     "kv_in_use_gb_window": 923.8501029415385,
     "kv_parked_gb_busy_mean": 24.85681987736602,
@@ -3813,6 +3883,16 @@
       172.35568984744805
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 578.1282417131548,
+     "active_requests_per_session": 0.4548069319629161,
+     "gb_per_active_request": 12.711509018079214,
+     "gb_per_waiting_session": 13.76870443517036,
+     "sessions": 37,
+     "waiting_context_tokens": 84037.50265606909,
+     "waiting_gb_per_100_sessions": 750.6602213906324,
+     "waiting_share_of_session_time": 0.5451930680370832
+    },
     "kv_in_use_gb_window": 149.67623022617286,
     "kv_parked_gb_busy_mean": 4.727769854699715,
     "kv_total_gb": 236.18650112,
@@ -3923,6 +4003,16 @@
       11.105129916055075,
       189.0998776081062
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 580.0173722568219,
+     "active_requests_per_session": 0.45676989908781995,
+     "gb_per_active_request": 12.698239823051606,
+     "gb_per_waiting_session": 13.798505572818359,
+     "sessions": 40,
+     "waiting_context_tokens": 84219.39436534644,
+     "waiting_gb_per_100_sessions": 749.5763574759386,
+     "waiting_share_of_session_time": 0.5432301009121794
     },
     "kv_in_use_gb_window": 163.98491555955056,
     "kv_parked_gb_busy_mean": 5.039551497280389,
@@ -4041,6 +4131,16 @@
       10.569967854102439,
       282.15736263822606
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 516.2121414462099,
+     "active_requests_per_session": 0.4394396914607686,
+     "gb_per_active_request": 11.74705315603689,
+     "gb_per_waiting_session": 13.899223968822273,
+     "sessions": 1600,
+     "waiting_context_tokens": 84834.13066908126,
+     "waiting_gb_per_100_sessions": 794.9696171651966,
+     "waiting_share_of_session_time": 0.5719525197582358
     },
     "kv_in_use_gb_window": 5842.025647887059,
     "kv_parked_gb_busy_mean": 354.97979871200437,
@@ -4188,6 +4288,16 @@
       2072.1112997392233
      ]
     },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 512.2673615105521,
+     "active_requests_per_session": 0.4611984460442372,
+     "gb_per_active_request": 11.107308923183501,
+     "gb_per_waiting_session": 14.417501006633827,
+     "sessions": 13,
+     "waiting_context_tokens": 87997.4426674428,
+     "waiting_gb_per_100_sessions": 776.8171946533078,
+     "waiting_share_of_session_time": 0.5388015539557626
+    },
     "kv_in_use_gb_window": 66.74977980605593,
     "kv_parked_gb_busy_mean": 0.3303126350566894,
     "kv_total_gb": 236.18650112,
@@ -4305,6 +4415,16 @@
       10.569967854102439,
       321.0887345223386
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 524.1305322471964,
+     "active_requests_per_session": 0.4399517837220926,
+     "gb_per_active_request": 11.913363046580521,
+     "gb_per_waiting_session": 13.928461872164553,
+     "sessions": 1600,
+     "waiting_context_tokens": 85012.5846689731,
+     "waiting_gb_per_100_sessions": 800.0150868142271,
+     "waiting_share_of_session_time": 0.5743743237098015
     },
     "kv_in_use_gb_window": 6354.475096262194,
     "kv_parked_gb_busy_mean": 379.08561858148937,
@@ -4451,6 +4571,16 @@
       10.680730984341126,
       62.75906549886683
      ]
+    },
+    "kv_demand_run": {
+     "active_gb_per_100_sessions": 427.4220495627047,
+     "active_requests_per_session": 0.4287324311042999,
+     "gb_per_active_request": 9.969435912785508,
+     "gb_per_waiting_session": 12.969150476541357,
+     "sessions": 720,
+     "waiting_context_tokens": 79157.41257654637,
+     "waiting_gb_per_100_sessions": 762.5001320940166,
+     "waiting_share_of_session_time": 0.5879337536203543
     },
     "kv_in_use_gb_window": 1658.8533823015387,
     "kv_parked_gb_busy_mean": 57.17128934061226,

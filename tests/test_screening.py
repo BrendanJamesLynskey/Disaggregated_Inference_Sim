@@ -50,3 +50,19 @@ def test_job_ids_of_the_earlier_sweep_are_unchanged():
     jobs = screening.build_jobs(True)
     assert len({agentic.job_id(j) for j in jobs}) == len(jobs)
     assert all(screening.lever_of(j) in screening.LEVS for j in jobs)
+
+
+def test_geometric_mean_summary_of_gains_inv30():
+    """INV-30: per-cell gains are summarised by the geometric mean of the ratios (lever over baseline), the median is kept beside it."""
+    # two cells halving a cost and one leaving it unchanged: ratios 0.5, 0.5, 1 -> geometric mean 0.63 -> gain 0.37 (the median says 0.5)
+    st = screening._stats([0.5, 0.5, 0.0])
+    assert abs(st["geomean"] - (1 - 0.25 ** (1 / 3))) < 1e-12
+    assert st["median"] == 0.5 and st["min"] == 0.0 and st["max"] == 0.5 and st["n"] == 3
+    # a higher-is-better metric: gains +100% and -50% are ratios 2 and 0.5, which cancel
+    assert abs(screening._stats([1.0, -0.5], True)["geomean"]) < 1e-12
+    # equal gains give that gain, in either direction
+    assert abs(screening._gmean_gain([0.3, 0.3, 0.3]) - 0.3) < 1e-12
+    assert abs(screening._gmean_gain([0.3, 0.3], True) - 0.3) < 1e-12
+    # a ratio that is not positive has no geometric mean
+    assert screening._gmean_gain([1.0, 0.2]) is None
+    assert screening._stats([]) is None

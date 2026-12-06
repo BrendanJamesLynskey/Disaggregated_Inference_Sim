@@ -282,11 +282,23 @@ def analyse(results: dict, jobs: list[dict]) -> dict:
 
 
 # ───────────────────────────────────────────── ranking ──
-def _stats(xs):
+def _gmean_gain(xs, higher: bool = False):
+    """Geometric mean of the per-cell ratios, restated as a gain. A gain g of a lower-is-better metric is the ratio 1 - g (lever over baseline), of a
+    higher-is-better metric 1 + g; the geometric mean of those ratios is the summary of a set of ratios across unlike cells (H&P 1.8, INV-29), the
+    median of percentages is not. None when a ratio is not positive (a gain of 100% or more on a lower-is-better metric, which a finished run cannot give)."""
+    rs = [(1 + x) if higher else (1 - x) for x in xs]
+    if not rs or min(rs) <= 0:
+        return None
+    gm = math.exp(sum(math.log(r) for r in rs) / len(rs))
+    return gm - 1 if higher else 1 - gm
+
+
+def _stats(xs, higher: bool = False):
+    """min, median, geometric mean (``geomean``, the summary the tables print since INV-30) and max of a set of per-cell gains."""
     xs = [x for x in xs if x is not None]
     if not xs:
         return None
-    return {"min": min(xs), "median": statistics.median(xs), "max": max(xs), "n": len(xs)}
+    return {"min": min(xs), "median": statistics.median(xs), "geomean": _gmean_gain(xs, higher), "max": max(xs), "n": len(xs)}
 
 
 def summarise_lever(row: dict, name: str) -> dict:
@@ -303,9 +315,10 @@ def summarise_lever(row: dict, name: str) -> dict:
             if r is not None and gs:
                 moves.append(max(abs(g - r) for g in gs))
         spread[axis] = statistics.median(moves) if moves else None
-    st_all, st_ref = _stats(allv), _stats(ref)
+    hi = METRICS[name][1]
+    st_all, st_ref = _stats(allv, hi), _stats(ref, hi)
     eps = 0.005          # a gain inside +-0.5% is not called better or worse
-    med = st_ref["median"] if st_ref else 0.0
+    med = (st_ref["geomean"] if st_ref["geomean"] is not None else st_ref["median"]) if st_ref else 0.0
     if st_all is None:
         verdict = "no data"
     elif max(abs(st_all["max"]), abs(st_all["min"])) <= eps:
@@ -400,24 +413,26 @@ def rank(data: dict) -> dict:
     for lever, row in table.items():
         fam, dep, rung, why = route(lever)
         per = {m: summarise_lever(row, m) for m in SUMMARY_METRICS}
-        sc = [per[m]["ref_cells"]["median"] for m in SCORE_METRICS if per[m]["ref_cells"]]
-        score = statistics.mean(sc) if sc else float("-inf")
+        sc = [per[m]["ref_cells"]["geomean"] for m in SCORE_METRICS if per[m]["ref_cells"]]
+        # the three metrics are all lower-is-better: the score is the geometric mean of their ratios, as a gain
+        score = _gmean_gain(sc) if sc and None not in sc else float("-inf")
         lim = {}
         for m in SCORE_METRICS:
             if per[m]["most_limiting_input"]:
                 lim[m] = (per[m]["most_limiting_input"], per[m]["movement_of_gain_by_input"][per[m]["most_limiting_input"]])
         top = max(lim.values(), key=lambda t: t[1] or 0)[0] if lim else None
         # how much the gain differs between the systems at the reference point (hardware dependence)
-        by_sys = {}
+        by_sys, by_sys_med = {}, {}
         for s in SYSTEMS:
             vals = [g["gain"] for m in ("energy_per_task",) for g in row["ref"][m] if g["cell"].split("|")[1] == s and g["gain"] is not None]
-            by_sys[s] = statistics.median(vals) if vals else None
+            by_sys[s] = _gmean_gain(vals) if vals else None
+            by_sys_med[s] = statistics.median(vals) if vals else None
         robust = {m: per[m]["verdict"] for m in SCORE_METRICS}
         out["levers"][lever] = {"family": fam, "depends_on": dep, "rung": rung, "rung_reason": why, "score": score,
                                 "metrics": per, "robust_by_metric": robust,
                                 "robust": all(v == "robust gain" for v in robust.values()),
                                 "most_limiting_input": top, "limiting_by_metric": {m: v[0] for m, v in lim.items()},
-                                "energy_gain_median_by_system": by_sys}
+                                "energy_gain_geomean_by_system": by_sys, "energy_gain_median_by_system": by_sys_med}
     out["marginals"] = {}
     for new, onto, stack in MARGINALS:
         mm = {}
@@ -426,7 +441,7 @@ def rank(data: dict) -> dict:
             for a, b in zip(table[stack]["ref"][m], table[onto]["ref"][m]):
                 if a["gain"] is not None and b["gain"] is not None and b["gain"] != 1:
                     xs.append(1 - (1 - a["gain"]) / (1 - b["gain"]))
-            mm[m] = _stats(xs)
+            mm[m] = _stats(xs)       # marginal gains are 1 - ratio of two lower-is-better ratios: the geometric mean is of 1 - gain
         out["marginals"][f"{new} | {onto}"] = mm
     out["order"] = sorted((l for l in out["levers"] if l != "load-x3"), key=lambda l: -out["levers"][l]["score"])
     return out
@@ -439,7 +454,7 @@ def pct(x):
 def cell(st):
     if not st:
         return "n/a"
-    return f"{pct(st['median'])} [{pct(st['min'])}, {pct(st['max'])}]"
+    return f"{pct(st['geomean'] if st['geomean'] is not None else st['median'])} [{pct(st['min'])}, {pct(st['max'])}]"
 
 
 def write_ranking(data: dict, outdir: Path) -> None:
@@ -462,7 +477,7 @@ def write_ranking(data: dict, outdir: Path) -> None:
       "agent workloads (`agent`: the INV-01 realistic trace preset; `agent-measured`: INV-03's measured interactive statistics). Two colocated instances, "
       "or one prefill plus one decode instance, at 0.1 sessions/s; the sweep's own header (`agentic.py`) states the rest of the setup.")
     w("- **Gain** is the change from the baseline of the same scenario (paged KV, KV freed at every tool wait, no cache), positive better: "
-      "a lower latency, energy or cost, a higher tokens/s. Each entry is `median [min, max]` over the twelve cells at the reference point.")
+      "a lower latency, energy or cost, a higher tokens/s. Each entry is `geometric mean [min, max]` over the twelve cells at the reference point (the geometric mean of the per-cell ratios, lever over baseline, restated as a gain).")
     w("- **Robust** means the gain is better by more than 0.5% in every one of the cells and in every one-at-a-time perturbation of an "
       "uncertain input (below): its sign holds across every range. `no (sign changes)` names the inputs across which it flips.")
     w("- **Screen, not factorial.** A full factorial over every lever, cell and input would be about 10^4 runs. The sweep is one-at-a-time "
@@ -499,7 +514,7 @@ def write_ranking(data: dict, outdir: Path) -> None:
 
     w("## Ranking and routing")
     w("")
-    w("Rank is by the mean of the three median gains (latency p50, energy per task, cost per successful task) at the reference point, over all "
+    w("Rank is by the geometric mean of the three metrics' geometric-mean ratios (latency p50, energy per task, cost per successful task) at the reference point, over all "
       "twenty-odd configurations together; single levers and stacks are listed apart below, keeping that rank.")
     w("")
     table([l for l in order if l in SINGLE or l == "structured"], "Single levers")
@@ -507,7 +522,7 @@ def write_ranking(data: dict, outdir: Path) -> None:
     lx = L2["load-x3"]["metrics"]
     w("### Concurrency (offered load x3: 0.3 against 0.1 sessions/s, baseline configuration)")
     w("")
-    w("Not a lever that is better or worse; a trade. Median [min, max] over the twelve cells: "
+    w("Not a lever that is better or worse; a trade. Geometric mean [min, max] over the twelve cells: "
       + "; ".join(f"{METRIC_LABEL[m]} {cell(lx[m]['ref_cells'])}" for m in SUMMARY_METRICS)
       + f". Best rung: {L2['load-x3']['rung']}. {L2['load-x3']['rung_reason']}")
     w("")
@@ -521,7 +536,7 @@ def write_ranking(data: dict, outdir: Path) -> None:
     w("")
     w("A lever's gain against the bare baseline overstates what it adds once another lever has removed the same work (the tool-wait KV "
       "policies and prefix caching both stop the re-computation of a session's context). Marginal gain = 1 - (1 - stack gain) / (1 - "
-      "gain of the stack without the lever), per cell, then the median [min, max] over the twelve cells at the reference point.")
+      "gain of the stack without the lever), per cell, then the geometric mean [min, max] over the twelve cells at the reference point.")
     w("")
     w("| Lever added | To | Task latency p50 | Energy per task | Cost per successful task |")
     w("|---|---|---|---|---|")
@@ -556,7 +571,7 @@ def write_ranking(data: dict, outdir: Path) -> None:
     w("| Lever | " + " | ".join(SYSTEMS) + " |")
     w("|---|" + "---|" * len(SYSTEMS))
     for lv in order:
-        b = L2[lv]["energy_gain_median_by_system"]
+        b = L2[lv]["energy_gain_geomean_by_system"]
         w(f"| `{lv}` | " + " | ".join(pct(b[s]) for s in SYSTEMS) + " |")
     w("")
     hw = [l for l in order if l in SINGLE and L2[l]["rung"] == HW_R]
@@ -573,11 +588,11 @@ def write_ranking(data: dict, outdir: Path) -> None:
           f"{'yes' if x['robust'] else 'no'}; most limiting input: {AXIS_LABEL.get(x['most_limiting_input'], x['most_limiting_input'])}.")
     w("")
     mg = r["marginals"]
-    ig = L2["idle-gate"]["energy_gain_median_by_system"]
+    ig = L2["idle-gate"]["energy_gain_geomean_by_system"]
     w("Reading of the list. The three tool-wait KV levers head it because the baseline frees the KV at every wait and has no cache; once a "
-      f"prefix cache exists the adaptive policy adds a median {pct(mg['adaptive | prefix']['energy_per_task']['median'])} of energy per task "
+      f"prefix cache exists the adaptive policy adds a geometric mean of {pct(mg['adaptive | prefix']['energy_per_task']['geomean'])} of energy per task "
       f"(range {pct(mg['adaptive | prefix']['energy_per_task']['min'])} to {pct(mg['adaptive | prefix']['energy_per_task']['max'])}) and keep "
-      f"{pct(mg['keep | prefix']['energy_per_task']['median'])}, so park and resume is a smaller candidate than its rank suggests and "
+      f"{pct(mg['keep | prefix']['energy_per_task']['geomean'])}, so park and resume is a smaller candidate than its rank suggests and "
       "mostly a candidate where device memory is short (swap is worse than discarding on the SRAM ASIC). Idle gating is never worse than "
       f"the baseline; its energy-per-task gain at 50% saved is {pct(ig['h100'])} on H100, {pct(ig['b200'])} on B200 and {pct(ig['sram-asic'])} "
       "on the SRAM ASIC at the reference point, scaling with the tool-wait fraction, and it rests on an assumed saving the engine can measure. "

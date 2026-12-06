@@ -137,3 +137,21 @@ def test_decisive_cell_plan():
     assert len(um.s6_jobs(um.INT)) == len(um.s6_jobs(um.UNA)) == 6 * len(um.LEVERS)
     assert len(um.s6_jobs(um.SUB)) == 6 * len(um.LEVERS_SUB)
     assert all(j["preset"] in AGENT_WORKLOADS for p in (um.INT, um.SUB) for j in um.s6_jobs(p))
+
+
+def test_whole_run_kv_demand_inv30():
+    """INV-30: ``demand_run`` weights the context a waiting session holds over every wait of the run, not over a steady window, and counts a session's
+    life from its first arrival to its last finish. Two sessions of two steps: contexts 1,000 and 3,000 tokens, waits of 10 s and 30 s."""
+    from types import SimpleNamespace as NS
+    model = NS(kv_bytes_per_token=1000.0)
+    res = NS(cfg=NS(model=model), requests=[
+        NS(rid=0, task=0, arrival=0.0, finish=5.0, prompt_len=900, output_len=100, after=None),
+        NS(rid=1, task=0, arrival=15.0, finish=20.0, prompt_len=1900, output_len=100, after=0),     # waited 10 s after a 1,000-token context
+        NS(rid=2, task=1, arrival=0.0, finish=5.0, prompt_len=2900, output_len=100, after=None),
+        NS(rid=3, task=1, arrival=35.0, finish=40.0, prompt_len=3900, output_len=100, after=2)])    # waited 30 s after a 3,000-token context
+    d = um.demand_run(res)
+    assert d["waiting_context_tokens"] == pytest.approx((1000 * 10 + 3000 * 30) / 40)
+    assert d["gb_per_waiting_session"] == pytest.approx(2500 * 1000.0 / 1e9)
+    assert d["waiting_share_of_session_time"] == pytest.approx(40 / (20 + 40))
+    assert d["waiting_gb_per_100_sessions"] == pytest.approx(100 * (40 / 60) * 2500 * 1000.0 / 1e9)
+    assert d["sessions"] == 2
