@@ -66,3 +66,17 @@ def test_geometric_mean_summary_of_gains_inv30():
     # a ratio that is not positive has no geometric mean
     assert screening._gmean_gain([1.0, 0.2]) is None
     assert screening._stats([]) is None
+
+
+def test_three_workloads_and_usage_mix_write_geomean_inv31():
+    """INV-31: the INV-13 and INV-24 tables carry the geometric mean beside the median (additive keys)."""
+    import three_workloads as tw
+    assert abs(tw.gmg([0.5, 0.5, 0.0]) - (1 - 0.25 ** (1 / 3))) < 1e-12
+    assert tw.gmg([None, None]) is None and tw.gmg([]) is None
+    import json
+    d = json.loads((Path(__file__).resolve().parent.parent / "examples" / "usage_mix.json").read_text())
+    for w, blk in d["s6"].items():
+        for lever, row in blk["levers"].items():
+            for name, st in row.items():
+                assert "geomean" in st and "median" in st, (w, lever, name)
+        assert set(blk["idle_gate_energy_by_system_geomean"]) == set(blk["idle_gate_energy_by_system"])

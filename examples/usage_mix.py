@@ -544,6 +544,7 @@ def s6_runs(cache: dict) -> dict:
 
 
 def s6_report(cache: dict) -> dict:
+    import three_workloads as tw
     runs = s6_runs(cache)
     out = {}
     cells = lambda w: [(m, s, w) for m in agentic.MODELS for s in agentic.SYSTEMS]  # noqa: E731
@@ -554,7 +555,7 @@ def s6_report(cache: dict) -> dict:
             for name in ("latency_p50", "energy_per_task", "cost_per_success"):
                 gs = {"|".join(c[:2]): sc.cell_gains(runs, *c, "ref", lever, name) for c in cells(w)}
                 v = [g for g in gs.values() if g is not None]
-                row[name] = {"median": med(v), "min": min(v) if v else None, "max": max(v) if v else None, "cells": len(v), "per_cell": gs}
+                row[name] = {"median": med(v), "geomean": tw.gmg(v), "min": min(v) if v else None, "max": max(v) if v else None, "cells": len(v), "per_cell": gs}
             per[lever] = row
         marg = {}
         for new, onto, stack in (("keep", "prefix", "prefix+keep"), ("swap", "prefix", "prefix+swap"), ("adaptive", "prefix", "prefix+adaptive"),
@@ -566,7 +567,7 @@ def s6_report(cache: dict) -> dict:
                     a, b = sc.cell_gains(runs, *c, "ref", stack, name), sc.cell_gains(runs, *c, "ref", onto, name)
                     if a is not None and b is not None and b != 1:
                         xs.append(1 - (1 - a) / (1 - b))
-                row[name] = {"median": med(xs), "min": min(xs) if xs else None, "max": max(xs) if xs else None, "cells": len(xs)}
+                row[name] = {"median": med(xs), "geomean": tw.gmg(xs), "min": min(xs) if xs else None, "max": max(xs) if xs else None, "cells": len(xs)}
             marg[f"{new} | {onto}"] = row
         shares, sat = {}, {}
         for lv in ("all", "prefix+adaptive+chunked+kv-fp8"):
@@ -574,11 +575,13 @@ def s6_report(cache: dict) -> dict:
             shares[lv] = {"median": med(list(xs.values())), "per_cell": xs}
         for lv in ("all",):
             sat[lv] = {"|".join(c[:2]): (runs.get((*c, "ref", lv)) or {}).get("slo_attainment") for c in cells(w)}
-        gate = {}
+        gate, gate_gm = {}, {}
         for s in agentic.SYSTEMS:
             gs = [sc.cell_gains(runs, m, s, w, "ref", "idle-gate", "energy_per_task") for m in agentic.MODELS]
             gate[s] = med(gs)
-        out[w] = {"levers": per, "marginals": marg, "tool_share": shares, "slo_attainment_all": sat, "idle_gate_energy_by_system": gate}
+            gate_gm[s] = tw.gmg(gs)
+        out[w] = {"levers": per, "marginals": marg, "tool_share": shares, "slo_attainment_all": sat, "idle_gate_energy_by_system": gate,
+                  "idle_gate_energy_by_system_geomean": gate_gm}
     return out
 
 

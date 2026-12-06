@@ -187,6 +187,12 @@ def med(xs):
     return statistics.median(xs) if xs else None
 
 
+def gmg(xs):
+    """Geometric mean of per-cell gains of lower-is-better metrics (INV-31; the statistic of the screen since INV-30), restated as a gain; None when empty."""
+    xs = [x for x in xs if x is not None]
+    return sc._gmean_gain(xs) if xs else None
+
+
 def s6_runs(cache: dict) -> dict:
     """(model, system, preset, scenario, lever) -> compact run, from screening.json (two earlier workloads) and this cache."""
     runs = {tuple(k.split("|")): v for k, v in json.loads(EARLIER_SCREEN.read_text())["runs"].items()}
@@ -207,7 +213,7 @@ def s6_table(runs: dict) -> dict:
             for name in METRIC3:
                 gs = [sc.cell_gains(runs, *c, "ref", lever, name) for c in cells(w)]
                 gs = [g for g in gs if g is not None]
-                row[name] = {"median": med(gs), "min": min(gs) if gs else None, "max": max(gs) if gs else None, "cells": len(gs),
+                row[name] = {"median": med(gs), "geomean": gmg(gs), "min": min(gs) if gs else None, "max": max(gs) if gs else None, "cells": len(gs),
                              "per_cell": {"|".join(c[:2]): sc.cell_gains(runs, *c, "ref", lever, name) for c in cells(w)}}
             per[lever] = row
         marg = {}
@@ -219,7 +225,7 @@ def s6_table(runs: dict) -> dict:
                     a, b = sc.cell_gains(runs, *c, "ref", stack, name), sc.cell_gains(runs, *c, "ref", onto, name)
                     if a is not None and b is not None and b != 1:
                         xs.append(1 - (1 - a) / (1 - b))
-                row[name] = {"median": med(xs), "min": min(xs) if xs else None, "max": max(xs) if xs else None, "cells": len(xs)}
+                row[name] = {"median": med(xs), "geomean": gmg(xs), "min": min(xs) if xs else None, "max": max(xs) if xs else None, "cells": len(xs)}
             marg[f"{new} | {onto}"] = row
         wait = {}
         for ws in (0.25, 4.0):
@@ -229,13 +235,15 @@ def s6_table(runs: dict) -> dict:
                 for name in ("cost_per_success",):
                     gs = [sc.cell_gains(runs, *c, f"tool_wait={ws}", lever, name) for c in cells(w)]
                     gs = [g for g in gs if g is not None]
-                    wait[f"x{ws:g}|{lever}|{name}"] = {"median": med(gs), "cells": len(gs)}
-        per_sys = {}
+                    wait[f"x{ws:g}|{lever}|{name}"] = {"median": med(gs), "geomean": gmg(gs), "cells": len(gs)}
+        per_sys, per_sys_gm = {}, {}
         for lever in ("idle-gate",):
             for s in agentic.SYSTEMS:
                 gs = [sc.cell_gains(runs, m, s, w, "ref", lever, "energy_per_task") for m in agentic.MODELS]
                 per_sys[f"{lever}|{s}"] = med(gs)
-        out[w] = {"levers": per, "marginals": marg, "tool_wait_sensitivity": wait, "idle_gate_energy_by_system": per_sys}
+                per_sys_gm[f"{lever}|{s}"] = gmg(gs)
+        out[w] = {"levers": per, "marginals": marg, "tool_wait_sensitivity": wait, "idle_gate_energy_by_system": per_sys,
+                  "idle_gate_energy_by_system_geomean": per_sys_gm}
     return out
 
 
