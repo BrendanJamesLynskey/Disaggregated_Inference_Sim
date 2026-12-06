@@ -80,6 +80,7 @@ class Request:
     wait_hint: float | None = field(default=None, repr=False)
     host_s: float = field(default=0.0, repr=False)
     jumped_tokens: int = field(default=0, repr=False)
+    cpu_s: float = field(default=0.0, repr=False)    # brief INV-37: seconds of host-CPU wait on this request (call work, step stalls)
 
     # ── derived latencies ────────────────────────────────────────────────
     @property

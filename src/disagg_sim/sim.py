@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 import simpy
 
 from .fitted import effective_step_overhead
+from .hostcpu import HostCpu, HostStats
 from .hardware import (H100_SXM, LINKS, LLAMA3_70B, MODELS, QUANT_FORMATS, Accelerator, CostModel, KVCompression,
                        LeverStepCost, Link, ModelSpec, Parallel, StepCost)
 from .speculative import Speculative, draw_accepted, draw_accepted_lookup, lookup_rates, seed_state
@@ -144,6 +145,8 @@ class SimConfig:
     sched_clock_hz: float = 1.0e9
     sched_step_bytes_per_seq: int = 8
     sched_event_bytes: int = 64
+    # Brief INV-37 (RQ-28): host CPU cores shared by the instances (hostcpu.HostCpu); None (the default) charges nothing.
+    host_cpu: HostCpu | None = None
 
     @property
     def scheduled(self) -> bool:
@@ -784,6 +787,8 @@ class ScheduledInstance(Instance):
         self.cache = PrefixCache() if cfg.prefix_caching else None
         self.swapped: list[Request] = []
         self.swap_t = 0.0                       # host-link seconds owed by the next step
+        self._emit: list = []                   # brief INV-37: the requests the step about to run emits a token for
+        self._hc_next = None                    # brief INV-37: the host job issued for the next step (overlap)
         self.twk = cfg.tool_wait_kv
         self.parked: dict[int, _Park] = {}      # predecessor rid -> its parked KV (tool_wait_kv keep / swap / adaptive)
         self.tw_counts = {"keep": 0, "swap": 0, "discard": 0}
@@ -1177,7 +1182,34 @@ class ScheduledInstance(Instance):
         self.tok_area += dt * tok
         self.alloc_area += dt * (alloc * self.blk)
 
+    def host_step(self, batch: int):
+        """Brief INV-37: the host work an engine step waits for (scheduler, detokenisation, grammar masks), run on the shared core pool.
+        With ``overlap`` the work for this step was issued when the previous step began; only what is still running now stalls the device."""
+        sim = self.sim
+        hc, st = sim.host_cfg, sim.host_stats
+        emit = self._emit
+        n_emit = len(emit)
+        serial = hc.step_base_s + hc.step_per_seq_s * batch + hc.detok_s_per_token * n_emit
+        nm = sum(1 for r in emit if r.structured) if hc.mask == "structured" else (n_emit if hc.mask == "all" else 0)
+        ev, self._hc_next = self._hc_next, None
+        t0 = self.env.now
+        if not (hc.overlap and ev is not None and self.env.now <= self._last_end + 1e-15):
+            ev = self.env.process(sim.host_job(serial, nm))
+        if not ev.triggered:
+            yield ev
+        stall = self.env.now - t0
+        st.steps += 1
+        if stall > 0.0:
+            st.steps_stalled += 1
+            st.step_stall_s += stall
+            for r in emit:
+                r.cpu_s += stall
+        if hc.overlap:
+            self._hc_next = self.env.process(sim.host_job(serial, nm))
+
     def sched_step(self, cost, label: str, batch: int, rows=None):
+        if self.sim.host_cfg is not None:
+            yield from self.host_step(batch)
         if self.swap_t:
             cost = replace(cost, time=cost.time + self.swap_t)
             self.swap_t = 0.0
@@ -1220,6 +1252,7 @@ class ScheduledInstance(Instance):
         cost = self.cost.step_mixed(0, 0, chunks) if self.spec is None else self.spec_cost(0, 0, chunks)
         cost = self.finish_cost(cost, batch)
         rows = [(r, r.target - r.done_prompt) for r in batch] if self.sim.attrib else None
+        self._emit = batch
         yield from self.sched_step(cost, f"prefill n={len(batch)} tok={tokens}", len(batch), rows)
         for r in batch:
             r.done_prompt = r.target
@@ -1233,6 +1266,7 @@ class ScheduledInstance(Instance):
         ctx = sum(r.prompt_len + r.tokens_out for r in rows)
         cost = self.cost.decode_sum(ctx, len(rows)) if self.spec is None else self.spec_cost(ctx, len(rows), [])
         w = 1 if self.spec is None else self.gamma + 1
+        self._emit = rows
         yield from self.sched_step(cost, f"decode b={len(rows)}", len(rows),
                                    [(r, w) for r in rows] if self.sim.attrib else None)
         self.after_decode(rows)
@@ -1334,6 +1368,7 @@ class ScheduledInstance(Instance):
         if self.sim.attrib:
             w = 1 if self.spec is None else self.gamma + 1
             rows = [(r, w) for r in dec] + [(r, c) for r, c in part]
+        self._emit = dec + [r for r, c in part if r.done_prompt + c == r.target]
         yield from self.sched_step(cost, f"step b={len(dec)} chunks={len(part)} tok={nt}", len(dec) + len(part), rows)
         self.after_decode(dec)
         for r, c in part:
@@ -1765,6 +1800,7 @@ class SimResult:
     samples: list[dict] = field(repr=False, default_factory=list)
     trace: dict | None = field(repr=False, default=None)
     rejected: list[Request] = field(default_factory=list)
+    host: HostStats | None = field(default=None, repr=False)     # brief INV-37
 
 
 class Simulation:
@@ -1821,6 +1857,14 @@ class Simulation:
         if cfg.sched != "none" and cfg.fast_forward:
             raise ValueError("sched host, onchip and overlapped charge a decision per step: not with fast_forward")
         self.scheduled = cfg.scheduled
+        self.host_cfg = cfg.host_cpu
+        self.host_pool = self.host_stats = None
+        if self.host_cfg is not None:
+            if not self.scheduled or cfg.mode != "colocated" or cfg.sched != "none" or cfg.fast_forward or (
+                    cfg.parallel_for("colocated") is not None and cfg.parallel_for("colocated").staged):
+                raise ValueError("host_cpu needs scheduled colocated instances, sched 'none', no fast_forward and no staged pipeline")
+            if self.host_cfg.mask not in ("structured", "all", "none"):
+                raise ValueError("host_cpu.mask is 'structured', 'all' or 'none'")
         self.attrib = self.agent          # attribute each step's energy and device-seconds to its requests
         if self.scheduled:
             self.check_levers(cfg)
@@ -1845,6 +1889,10 @@ class Simulation:
             raise ValueError(f"unknown mode {cfg.mode!r}")
         self.link = simpy.Resource(self.env, capacity=cfg.link.channels)
         self.link_stats = LinkStats()
+        if self.host_cfg is not None:
+            n_acc = sum(i.cost.n_devices for i in self.instances)
+            self.host_pool = simpy.Resource(self.env, capacity=self.host_cfg.cores_for(n_acc))
+            self.host_stats = HostStats(self.host_pool.capacity)
         self.env.process(self.arrivals())
         self.env.process(self.sampler())
 
@@ -2005,14 +2053,14 @@ class Simulation:
                 r.host_s = self.cfg.tool_host_s * r.n_calls
                 nxt.think = max(0.0, r.tool_exec_s - lead_s) + r.host_s
             if nxt is not None:
-                ev = self.env.timeout(nxt.think)
+                ev = self._tool_wait(nxt.think)
                 if nxt.rid in self.pending:       # a join: also waits for its sub-agents
                     ev.callbacks.append(lambda _e, x=nxt: self._dependency_met(x))
                 else:
                     ev.callbacks.append(lambda _e, x=nxt: self._release(x))
         if self.agent:
             for c in self.spawned.get(r.rid, ()):
-                ev = self.env.timeout(c.think)
+                ev = self._tool_wait(c.think)
                 ev.callbacks.append(lambda _e, x=c: self._release(x))
             for j in self.joins.get(r.rid, ()):
                 self._dependency_met(j)
@@ -2025,8 +2073,58 @@ class Simulation:
             yield self.env.timeout(max(0.0, r.arrival - self.env.now))
             self.arrive(r)
 
+    def _hold(self, dur: float, kind: str):
+        """Brief INV-37: ``dur`` seconds on one host core (queueing for it first)."""
+        with self.host_pool.request() as rq:
+            yield rq
+            yield self.env.timeout(dur)
+        self.host_stats.busy[kind] += dur
+        sec = int(self.env.now)
+        self.host_stats.per_second[sec] = self.host_stats.per_second.get(sec, 0.0) + dur
+
+    def host_job(self, serial: float, nm: int):
+        """One engine step's host work: the serial part on one core and, in parallel, ``nm`` grammar masks over at most ``mask_threads`` cores."""
+        hc = self.host_cfg
+        evs = [self.env.process(self._hold(serial, "step"))]
+        if nm > 0 and hc.mask_s_per_token > 0:
+            k = min(hc.mask_threads, nm)
+            evs += [self.env.process(self._hold(nm * hc.mask_s_per_token / k, "mask")) for _ in range(k)]
+        yield simpy.AllOf(self.env, evs)
+
+    def _call_work(self, r: Request):
+        """A call's tokenisation and prefix hashing run before the request can be queued for an engine."""
+        hc, t0 = self.host_cfg, self.env.now
+        yield self.env.process(self._hold(hc.call_base_s + r.prompt_len * (hc.tokenise_s_per_token + hc.hash_s_per_token), "call"))
+        self.host_stats.calls += 1
+        self.host_stats.call_delay_s += self.env.now - t0
+        r.cpu_s += self.env.now - t0
+        self._route(r)
+
+    def _tool_wait(self, think: float):
+        """The event a tool wait of ``think`` seconds ends with. On the same host (``tool_cpu_share`` above 0) the tool needs a core
+        for that share of its wait, so a busy host stretches the wait."""
+        hc = self.host_cfg
+        if hc is None or hc.tool_cpu_share <= 0.0 or think <= 0.0:
+            return self.env.timeout(think)
+        return self.env.process(self._tool_proc(think))
+
+    def _tool_proc(self, think: float):
+        t0 = self.env.now
+        yield self.env.process(self._hold(think * self.host_cfg.tool_cpu_share, "tool"))
+        rest = think - (self.env.now - t0)
+        self.host_stats.tools += 1
+        self.host_stats.tool_delay_s += max(0.0, -rest)
+        if rest > 0.0:
+            yield self.env.timeout(rest)
+
     def arrive(self, r: Request) -> None:
         self._population(+1)
+        if self.host_cfg is not None:
+            self.env.process(self._call_work(r))
+            return
+        self._route(r)
+
+    def _route(self, r: Request) -> None:
         if self.scheduled:
             if self.cfg.mode == "disagg":
                 pf, dc = self.prefill[0], self.decode[0]
@@ -2148,9 +2246,11 @@ class Simulation:
     def run(self) -> SimResult:
         self.env.run(until=self.done)
         self._population(0)
-        return SimResult(self.cfg, self.requests, self.instances, self.link_stats,
-                         self.env.now, self._area, self.samples,
-                         self.tracer.export() if self.cfg.trace else None, self.rejected)
+        res = SimResult(self.cfg, self.requests, self.instances, self.link_stats,
+                        self.env.now, self._area, self.samples,
+                        self.tracer.export() if self.cfg.trace else None, self.rejected)
+        res.host = self.host_stats
+        return res
 
 
 def simulate(cfg: SimConfig, workload: list[Request]) -> SimResult:
