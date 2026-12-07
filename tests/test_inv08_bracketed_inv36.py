@@ -72,8 +72,9 @@ def test_inv38_stage_does_not_move_with_the_bracketed_cache():
 def test_inv38_seed_reports_keep_every_bracket():
     for s in (2, 3):
         out = json.loads((EX / f"inv08_bracketed_seed{s}.json").read_text())
-        assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == 64     # INV-38's 30 and INV-41's 34
-        assert all(r["status"] == "bracketed" and r["lo"] < r["hi"] for r in out["rows"])
+        n = {2: 105, 3: 103}[s]     # INV-38's 30, INV-41's 34, INV-44's 20 no-pass configurations and 21 (seed 2) or 19 (seed 3) SRAM-weight configurations
+        assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == n
+        assert out["meta"]["n_no_pass"] == 20 and all(r["status"] == "bracketed" and r["lo"] < r["hi"] for r in out["rows"] if r["status"] != "no-pass")
 
 
 def test_inv41_set_skips_what_met_no_count_at_seed_one_and_keeps_the_inv38_set():
@@ -87,3 +88,22 @@ def test_inv41_set_skips_what_met_no_count_at_seed_one_and_keeps_the_inv38_set()
 def test_inv41_seed_one_now_has_the_second_configuration_of_every_placement_that_passed():
     rows = json.loads((EX / "inv08_bracketed.json").read_text())["rows"]
     assert len(rows) == 108 and not [r for r in rows if r["status"] == "unbracketed"]
+
+
+def test_inv44_set_is_the_seed_one_no_pass_configurations_and_every_seed_has_them():
+    """INV-44: the configurations that met the target at no count of 4 sessions or more at seed 1 are bracketed at seeds 2 and 3 (all no-pass again)."""
+    cfgs = [c for c in ib.plan_configs(ib.plan_cache()) if ib.in_set(c, "inv44")]
+    assert len(cfgs) == 20 and all(ib.key_of(c) not in {ib.key_of(d) for d in cfgs if ib.in_set(d, "inv41")} for c in cfgs)
+    done = ib.load_brackets()
+    for sd in (2, 3):
+        for c in cfgs:
+            b = done[ib.key_of(ib.with_seed(c, sd))]
+            assert b["status"] == "no-pass" and b["hi"] == 4
+
+
+def test_inv44_light_load_runs_exist_at_every_seed_for_the_70b_measured_configurations():
+    """INV-44: the six /approaches placements (70B, measured trace) have a task latency from a light-load run at seeds 2 and 3."""
+    for sd in (2, 3):
+        rows = json.loads((EX / f"inv08_bracketed_seed{sd}.json").read_text())["rows"]
+        pick = [r for r in rows if r["model"] == "llama3-70b" and r["preset"] == "agent-measured" and r["placement"] in ("sram-only", "sram+hbm-kv", "sram+lpddr-kv", "hbm-4", "b200", "h100")]
+        assert len(pick) == 12 and all(r["light"].get("latency_p50", 0) > 0 for r in pick)

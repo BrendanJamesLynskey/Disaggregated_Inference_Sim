@@ -7,6 +7,8 @@
     python examples/inv08_bracketed.py --set inv38 --seed 2 --wait   # INV-38: another seed of the four-stack chip, H100, B200 and the best SRAM placement per cell
     python examples/inv08_bracketed.py --set inv38 --seed 2 --report # examples/inv08_bracketed_seed2.json
     python examples/inv08_bracketed.py --set inv41 --seed 2 --stage all --placements h100,b200,hbm-1 --wait   # INV-41: the remaining placements at another seed
+    python examples/inv08_bracketed.py --set inv44 --seed 2 --stage all --wait   # INV-44: the seed-1 no-pass configurations at another seed
+    python examples/inv08_bracketed.py --light-only --seed 2 --models llama3-70b --presets agent-measured --wait   # INV-44: light-load runs of seed-2 brackets that have none
 
 Run it only while the machine has room (load under 6, more than 12 GB available; ``--wait`` polls) and under
 ``systemd-run --user --scope -p MemoryMax=6G nice -n 15``; at most 2 workers.
@@ -67,7 +69,7 @@ WHICH_NOW = "all"
 
 
 def say(msg: str) -> None:
-    with open(PROGRESS_INV41 if WHICH_NOW == "inv41" else PROGRESS if SEED_NOW == SEED else PROGRESS_INV41, "a") as f:
+    with open(PROGRESS_INV41 if WHICH_NOW in ("inv41", "inv44") else PROGRESS if SEED_NOW == SEED else PROGRESS_INV41, "a") as f:
         f.write(f"{time.strftime('%F %T')} {msg}\n")
 
 
@@ -182,6 +184,11 @@ def in_set(c: dict, which: str) -> bool:
         # the INV-38 configurations are already done and skipped by key. Narrow with --models, --placements and --stage.
         old = load_brackets().get(key_of(dict(c, base={k: v for k, v in c["base"].items() if k != "seed"})))
         return old is None or old["status"] != "no-pass"
+    if which == "inv44":
+        # INV-44: the configurations that met the target at no count of 4 sessions or more at seed 1 (INV-41 left them seed 1 only; one run at 4 sessions
+        # decides each). The configurations INV-41 and INV-38 ran are not in this set; nothing else is added.
+        old = load_brackets().get(key_of(dict(c, base={k: v for k, v in c["base"].items() if k != "seed"})))
+        return old is not None and old["status"] == "no-pass"
     raise ValueError(which)
 
 
@@ -203,6 +210,37 @@ def run_one(arg: tuple) -> dict:
     return out
 
 
+def light_only(workers: int, wait: bool, seed: int, models: list[str], placements: list[str], presets: list[str], plan: bool) -> None:
+    """INV-44: the light-load run (0.1 sessions/s, 12 sessions) of brackets that were made without one (seeds 2 and 3). Each bracket record is appended again
+    with its ``light`` filled in (``load_brackets`` keeps the last record of a key); nothing else in it changes."""
+    cfgs = {key_of(with_seed(c, seed)): with_seed(c, seed) for c in plan_configs(plan_cache())}
+    done = load_brackets()
+    todo = [(k, cfgs[k]) for k, b in sorted(done.items())
+            if k in cfgs and b.get("seed", SEED) == seed and not b.get("light") and (not models or b["model"] in models)
+            and (not placements or b["placement"] in placements) and (not presets or b["preset"] in presets)]
+    if plan:
+        print(f"{len(todo)} brackets at seed {seed} without a light-load run")
+        for k, _ in todo:
+            print(" ", k)
+        return
+    say(f"light-load runs at seed {seed}: {len(todo)} configurations, {workers} workers")
+    t0 = time.time()
+    with ProcessPoolExecutor(max_workers=min(workers, 2)) as ex:
+        futs = {ex.submit(run_light, (c, wait)): k for k, c in todo}
+        for i, f in enumerate(as_completed(futs), 1):
+            k = futs[f]
+            lt = f.result()
+            _append(BRACKETS, dict(done[k], light=lt))
+            say(f"{k}: light-load run, p50 {lt.get('latency_p50')} s [{i} of {len(todo)}, {time.time() - t0:.0f} s]")
+
+
+def run_light(arg: tuple) -> dict:
+    c, wait = arg
+    run = Runner(make_cache(), wait)
+    light = run(dict(c["base"], rate=LIGHT_RATE, n=LIGHT_N, stage=1))
+    return {k: light.get(k) for k in ("latency_p50", "latency_p95", "tok_s_user_p50", "success_rate", "slo_attainment")} if "error" not in light else {}
+
+
 def load_brackets() -> dict:
     out = {}
     if BRACKETS.exists():
@@ -214,10 +252,10 @@ def load_brackets() -> dict:
 
 
 def main_run(stage: str, workers: int, wait: bool, plan: bool, models: list[str] | None = None, skip_heavy: bool = False,
-             which: str = "all", seed: int = SEED, light_run: bool = True, placements: list[str] | None = None) -> None:
+             which: str = "all", seed: int = SEED, light_run: bool = True, placements: list[str] | None = None, presets: list[str] | None = None) -> None:
     cache = make_cache()
     cfgs = [with_seed(c, seed) for c in plan_configs(plan_cache()) if stage in ("all", c["stage"]) and (not models or c["model"] in models)
-            and not (skip_heavy and c["placement"] in HEAVY) and in_set(c, which) and (not placements or c["placement"] in placements)]
+            and not (skip_heavy and c["placement"] in HEAVY) and in_set(c, which) and (not placements or c["placement"] in placements) and (not presets or c["preset"] in presets)]
     done = load_brackets()
     todo = [c for c in cfgs if key_of(c) not in done]
     if plan:
@@ -304,11 +342,13 @@ def main() -> None:
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--models", default="", help="only these models (comma list), e.g. llama3-8b for the cheap KV-pair stage")
     ap.add_argument("--skip-heavy", action="store_true", help="leave out the placements whose brackets run to hundreds of sessions")
-    ap.add_argument("--set", default="all", choices=["all", "inv38", "inv41"], help="inv38: the four-stack chip, H100, B200 and the best SRAM placement per cell; inv41: every configuration that met the target at seed 1")
+    ap.add_argument("--set", default="all", choices=["all", "inv38", "inv41", "inv44"], help="inv44: the no-pass configurations of seed 1, at another seed; inv38: the four-stack chip, H100, B200 and the best SRAM placement per cell; inv41: every configuration that met the target at seed 1")
     ap.add_argument("--seed", type=int, default=SEED, help="workload seed (INV-38); 1 is INV-36's")
     ap.add_argument("--light", action="store_true", help="make the light-load run also for a seed other than 1")
     ap.add_argument("--placements", default="", help="only these placements (comma list)")
     ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--light-only", action="store_true", help="INV-44: only the light-load run of the brackets at --seed that have none (narrow with --models, --placements, --presets)")
+    ap.add_argument("--presets", default="", help="only these workload presets (comma list)")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
     global SEED_NOW, WHICH_NOW
@@ -317,9 +357,12 @@ def main() -> None:
     if a.report:
         build(a.seed)
         return
+    if a.light_only:
+        light_only(a.workers, a.wait, a.seed, [m for m in a.models.split(",") if m], [p for p in a.placements.split(",") if p], [p for p in a.presets.split(",") if p], a.plan)
+        return
     stage = "all" if a.set == "inv38" and a.stage == "a" else a.stage
     main_run(stage, a.workers, a.wait, a.plan, [m for m in a.models.split(",") if m], a.skip_heavy, a.set, a.seed,
-             a.seed == SEED or a.light, [p for p in a.placements.split(",") if p])
+             a.seed == SEED or a.light, [p for p in a.placements.split(",") if p], [p for p in a.presets.split(",") if p])
 
 
 if __name__ == "__main__":
