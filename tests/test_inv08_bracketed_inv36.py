@@ -72,7 +72,7 @@ def test_inv38_stage_does_not_move_with_the_bracketed_cache():
 def test_inv38_seed_reports_keep_every_bracket():
     for s in (2, 3):
         out = json.loads((EX / f"inv08_bracketed_seed{s}.json").read_text())
-        n = {2: 105, 3: 103}[s]     # INV-38's 30, INV-41's 34, INV-44's 20 no-pass configurations and 21 (seed 2) or 19 (seed 3) SRAM-weight configurations
+        n = 108     # INV-38's 30, INV-41's 34, INV-44's 20 no-pass configurations and the 24 SRAM-weight configurations (INV-44, INV-45): every configuration of seed 1
         assert out["meta"]["seed"] == s and out["meta"]["n_brackets"] == len(out["rows"]) == n
         assert out["meta"]["n_no_pass"] == 20 and all(r["status"] == "bracketed" and r["lo"] < r["hi"] for r in out["rows"] if r["status"] != "no-pass")
 
