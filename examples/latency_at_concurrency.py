@@ -39,9 +39,13 @@ import speed_vs_capacity as sv  # noqa: E402
 import usage_mix as um  # noqa: E402
 from agentic import clean, job_id, load_cache  # noqa: E402
 
-CACHE = HERE / "latency_at_concurrency_cache.jsonl"
-OUT = HERE / "latency_at_concurrency.json"
-PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/inv47.log")
+# Brief INV-47b: INV47B_LINK_US=<x> runs every design with its scale-up link's latency per step set to x microseconds instead of the preset's 5
+# (``hardware.LINKS``; the default of every earlier investigation), into its own cache and output; unset, nothing here changes.
+LINK_US = float(os.environ["INV47B_LINK_US"]) if os.environ.get("INV47B_LINK_US") else None
+_TAG = f"_link{LINK_US:g}us" if LINK_US else ""
+CACHE = HERE / f"latency_at_concurrency{_TAG}_cache.jsonl"
+OUT = HERE / f"latency_at_concurrency{_TAG}.json"
+PROGRESS = Path("/home/brendan/Claude_sandbox/_handoff/rigpa_demo/progress/" + ("inv47b.log" if LINK_US else "inv47.log"))
 SCEN = {"AGS-1I": um.INT + um.F10, "AGS-1U": um.UNA}
 SIZES = ("8b", "70b")
 SEEDS = (1, 2, 3)
@@ -66,6 +70,7 @@ DESIGNS = {
 }
 # "speed-bf16" is the speed-first chip at INV-20's and INV-28's BF16 weights (more SRAM chips, a longer pipeline), kept beside the FP8 design to show how much
 # the per-user speed of the SRAM design depends on the chip count.
+NVLINK5_DESIGNS = ("capacity", "speed", "speed-bf16", "b200")
 ORDER = ["capacity", "speed", "h100", "b200", "lp8", "speed-bf16"]
 
 
@@ -74,8 +79,20 @@ def say(msg: str) -> None:
         f.write(f"{time.strftime('%F %T')} {msg}\n")
 
 
+def _link_with_latency(base: str, lat_us: float) -> str:
+    """A ``hardware.LINKS`` key for ``base`` with another per-step latency (registered once; the default entries are untouched)."""
+    import disagg_sim.hardware as hw
+    key = f"{base}@{lat_us:g}us"
+    if key not in hw.LINKS:
+        from dataclasses import replace
+        hw.LINKS[key] = replace(hw.LINKS[base], name=f"{hw.LINKS[base].name}, {lat_us:g} us per step", latency=lat_us * 1e-6)
+    return key
+
+
 def base_of(size: str, design: str, scen: str, seed: int) -> dict:
     b = dict(model=sv.MODEL_KEY[size], stack=mh.STACK, **DESIGNS[size][design], preset=SCEN[scen])
+    if LINK_US and design in NVLINK5_DESIGNS:     # the designs whose device preset is NVLink 5; H100 (NVLink 4) and the LPDDR5X chip are not run with it
+        b["link"] = _link_with_latency("nvlink5", LINK_US)
     if seed != 1:
         b["seed"] = seed
     return b
