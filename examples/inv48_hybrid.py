@@ -56,10 +56,12 @@ PARK = ("hyb-hbm1-park",)
 C70 = {c[0]: c for c in cm.cell_order("70b")}
 C8 = {c[0]: c for c in cm.cell_order("8b")}
 CODING = ["70B shape t=0, 2% tool share", "70B shape t=0, 90% tool share"]
-CELLS70 = CODING + ["70B shape t=1, 2% tool share", "70B shape t=1, 90% tool share", "70B shape t=0, 50% tool share", "70B shape t=1, 50% tool share"]
-PRESET_CELLS = [(f"70B `{p}` preset", "70b", None, None, p) for p in ("agent-measured", "agent-public", "agent")]
-CELLS8 = ["8B shape t=0, 2% tool share", "8B shape t=0, 90% tool share", "8B shape t=1, 2% tool share", "8B shape t=1, 90% tool share"]
+CELLS70 = CODING + ["70B shape t=1, 2% tool share", "70B shape t=1, 90% tool share"]
+PRESET_CELLS = [("70B `agent-measured` preset", "70b", None, None, "agent-measured")]
+CELLS8 = ["8B shape t=0, 2% tool share", "8B shape t=1, 2% tool share"]
 CELLS = [C70[n] for n in CELLS70] + PRESET_CELLS + [C8[n] for n in CELLS8]
+# Scope (the brackets take 3 to 15 minutes each and the machine allows two workers): the hybrid with one HBM stack and the baselines at three seeds in these seven cells,
+# the LPDDR5X variant at seed 1 and the KV-tier sweep at seed 1 in the two 70B coding corners.
 
 
 def say(msg: str) -> None:
@@ -91,7 +93,7 @@ def have_baseline(cell: tuple, seed: int, design: str) -> bool:
 
 
 def tasks() -> list[tuple]:
-    """(cell, seed, design) in the order they run: seed 1 of the hybrids, the KV-tier sweep at the coding corners, then seeds 2 and 3 with the baselines they need."""
+    """(cell, seed, design) in the order they run: seed 1, then seeds 2 and 3 with the baselines they need."""
     out = []
 
     def add(cell, seed, designs):
@@ -100,14 +102,15 @@ def tasks() -> list[tuple]:
                 continue
             out.append((cell, seed, d))
     for c in CELLS:
-        add(c, 1, HYB)
+        add(c, 1, ("hyb-hbm1",))
     for c in [C70[n] for n in CODING]:
-        add(c, 1, SWEEP)
+        add(c, 1, ("hyb-lpddr",) + SWEEP)
+    for c in CELLS:
+        if c not in [C70[n] for n in CODING]:
+            add(c, 1, ("hyb-lpddr",))
     for seed in (2, 3):
         for c in CELLS:
-            add(c, seed, BASE + HYB)
-        for c in [C70[n] for n in CODING]:
-            add(c, seed, SWEEP)
+            add(c, seed, BASE + ("hyb-hbm1",))
     return out
 
 
@@ -154,10 +157,26 @@ def main_light(workers: int) -> None:
             say(f"light {todo[i - 1][0][0]} seed {todo[i - 1][1]} {todo[i - 1][2]}: ttft p50 {r.get('ttft_p50')} [{i} of {len(todo)}]")
 
 
-def main_run(workers: int, plan: bool, park: bool = False) -> None:
-    todo_all = park_tasks() if park else tasks()
+def heavy_tasks() -> list[tuple]:
+    """INV-48's second pass over the 70B 90% tool share cells, in priority order (the seed-1 sweep showed that the KV tier's capacity, not its bandwidth, decides the
+    coding column at 90% tool share): the 2-stack and LPDDR5X variants and the one-stack hybrid at seed 2, the same at seed 3 with the baselines, then a parked-KV bracket."""
+    c = C70[CODING[1]]
+    out = [(C70[CODING[0]], s_, "hyb-hbm2") for s_ in (2, 3)]
+    out += [(c, 2, d) for d in ("hyb-lpddr", "hyb-hbm2", "hyb-hbm1")] + [(c, 3, d) for d in ("hyb-hbm2", "hyb-lpddr", "hyb-hbm1", "capacity", "speed")] + [(c, 1, "hyb-hbm1-park")]
+    return [t for t in out if not (t[2] in BASE and have_baseline(t[0], t[1], t[2]))]
+
+
+def heavy(t: tuple) -> bool:
+    """The 70B cells at 90% tool share: brackets of 2,000 to 5,000 sessions whose runs need several GB each."""
+    return t[0][1] == "70b" and t[0][3] == 0.90
+
+
+def main_run(workers: int, plan: bool, park: bool = False, which: str = "all", seeds: str = "", reverse: bool = False) -> None:
+    todo_all = [t for t in (heavy_tasks() if which == "pass2" else park_tasks() if park else tasks()) if which == "pass2" or (which == "all" or (which == "heavy") == heavy(t)) and (not seeds or str(t[1]) in seeds.split(","))]
     done = load_done()
     todo = [t for t in todo_all if cm.task_key(*t) not in done]
+    if reverse:
+        todo.reverse()
     say(f"plan: {len(todo_all)} brackets, {len(todo_all) - len(todo)} already done, {len(todo)} to run, {workers} workers")
     if plan:
         for c, s, d in todo:
@@ -210,6 +229,9 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--reverse", action="store_true", help="run the tasks last first (a second process on the same list)")
+    ap.add_argument("--seeds", default="", help="only these seeds, e.g. 3 (a second process on the heavy brackets)")
+    ap.add_argument("--which", default="all", choices=["all", "heavy", "light", "pass2"], help="heavy: the 70B 90% tool share brackets only; light: all the others (run with one worker each when memory is short)")
     ap.add_argument("--park", action="store_true", help="the KV-parking check (hybrid with park-host) instead of the main set")
     ap.add_argument("--light", action="store_true", help="the light-load runs with time to first token of the baselines INV-20 bracketed")
     ap.add_argument("--report", action="store_true")
@@ -220,7 +242,7 @@ def main() -> None:
     if a.light:
         main_light(min(a.workers, 2))
         return
-    main_run(min(a.workers, 2), a.plan, a.park)
+    main_run(min(a.workers, 2), a.plan, a.park, a.which, a.seeds, a.reverse)
 
 
 if __name__ == "__main__":
