@@ -155,6 +155,21 @@ HBM_PHY_ALLOWANCE_MM2 = 4 * 13.0           # the 350 mm2 logic allowance already
 NOHBM = {"lp2": (LP_UNIT, 16), "lp4": (LP_UNIT, 32), "lp8": (LP_UNIT, 64), "ddr5-8": (DDR5_UNIT, 8), "lp4-sram": (LP_UNIT, 32)}
 
 
+# INV-48 (RQ-31): the hybrid design point, opt-in placements (absent from every earlier job, so every earlier number is unchanged). Weights in SRAM
+# over N chips, KV only in the attached DRAM tier (the device is INV-08's ``sram+hbm-kv`` / ``sram+lpddr-kv`` chip, ``sram_holds_kv`` False), but the
+# chip count follows ``choose_chips_hybrid``: sized by SRAM capacity with the embedding table in the DRAM tier (a row gather per token, no stream),
+# instead of INV-08's rule that counts the embedding table and the LM head in the heaviest stage. KV tier per chip: one, two or four HBM3e stacks
+# (24 GB and 1.2 TB/s each, 3.0 relative cost, 8 W idle each) or the LPDDR5X pool of INV-08.
+HYB = {"hyb-hbm1": ("hbm", 1), "hyb-hbm2": ("hbm", 2), "hyb-hbm4": ("hbm", 4), "hyb-lpddr": ("lpddr", 1)}
+
+
+def hyb_dram(placement: str) -> dict:
+    kind, n = HYB[placement]
+    if kind == "lpddr":
+        return LPDDR_POOL
+    return dict(HBM_STACK, gb=HBM_STACK["gb"] * n, bw=HBM_STACK["bw"] * n, idle_w=HBM_STACK["idle_w"] * n, rc=HBM_STACK["rc"] * n)
+
+
 def nohbm_dram(placement: str) -> dict:
     u, n = NOHBM[placement]
     return dict(gb=u["gb"] * n, bw=u["bw"] * n, pj_byte=u["pj_bit"] * 8, idle_w=u["bg_w"] * n, rc=u["rc_gb"] * u["gb"] * n,
@@ -169,6 +184,8 @@ def no_sram(placement: str) -> bool:
 def dram_of(placement: str) -> dict | None:
     if placement in NOHBM:
         return nohbm_dram(placement)
+    if placement in HYB:
+        return hyb_dram(placement)
     if placement in ("sram+hbm-kv", "sram-cache+hbm", "hbm-1"):
         return HBM_STACK
     if placement == "hbm-4":
@@ -190,7 +207,7 @@ def make_device(placement: str, sram_gib: float, sram_w_gib: float = SRAM_STATIC
     return Accelerator(f"gen-{placement}-{sram_gib:g}GiB", peak_flops=PEAK_FLOPS, mem_bw=dram_bw, mem_capacity=s + dram_b,
                        tdp_w=tdp, idle_w=idle, pj_per_flop=PJ_FLOP, pj_per_byte=dram_pj,
                        native_formats=(("fp8", 2.0), ("int8", 2.0)), scale_up="nvlink5", sram_bytes=s, sram_bw=sram_bw,
-                       sram_pj_per_byte=sram_pj, sram_holds_kv=not placement.endswith("-kv") or d is None)
+                       sram_pj_per_byte=sram_pj, sram_holds_kv=not (placement.endswith("-kv") or placement in HYB) or d is None)
 
 
 def extra_phy_mm2(placement: str) -> float:
@@ -252,6 +269,32 @@ def choose_chips(model, placement: str, sram_gib: float) -> tuple[int, int] | No
     return None if best is None else (best[1], best[2])
 
 
+def stage_weight_bytes_hybrid(model, pp: int, s: int) -> float:
+    """INV-48: one stage's SRAM-resident weights: its layers, plus the LM head in the last stage; the embedding table is in the DRAM tier."""
+    layers = model.n_layers // pp
+    per_layer = (model.moe_fixed_params_per_layer + model.n_experts * model.expert_params) if model.is_moe else model.params_per_layer
+    return (layers * per_layer + (model.vocab * model.d_model if s == pp - 1 else 0)) * model.weight_bytes
+
+
+def choose_chips_hybrid(model, placement: str, sram_gib: float) -> tuple[int, int] | None:
+    """INV-48: (tp, pp) of the smallest split in which the heaviest *layer* stage fits 90% of 90% of its chips' SRAM and the whole
+    SRAM-resident weight set (layers and LM head) fits the same share of all the chips' SRAM. The simulator times every stage alike
+    (uniform stages), so the LM head is taken as spread over the chips' spare SRAM; its gather across them is the simulator's own
+    tensor-parallel cost."""
+    dev = make_device(placement, sram_gib)
+    budget = dev.sram_bytes * 0.9 * WEIGHT_SHARE_OTHER
+    total = sum(stage_weight_bytes_hybrid(model, 1, 0) for _ in (0,))
+    best = None
+    for pp in [p for p in range(1, model.n_layers + 1) if model.n_layers % p == 0]:
+        for tp in range(1, 9):
+            if tp * pp > MAX_CHIPS or (best and tp * pp >= best[0]):
+                continue
+            if max(stage_weight_bytes_hybrid(model, pp, s) - (model.vocab * model.d_model * model.weight_bytes if s == pp - 1 else 0.0)
+                   for s in {0, pp - 1, min(1, pp - 1)}) / tp <= budget and total <= budget * tp * pp:
+                best = (tp * pp, tp, pp)
+    return None if best is None else (best[1], best[2])
+
+
 def configs() -> list[dict]:
     """Every device configuration of the screen, per model: a dict of placement, SRAM size, KV placement."""
     out = []
@@ -288,7 +331,7 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
         sram = 0.0
     else:
         dev = make_device(placement, job["sram_gib"], job.get("sram_w", SRAM_STATIC_W_PER_GIB))
-        tp_pp = choose_chips(model, placement, job["sram_gib"])
+        tp_pp = choose_chips_hybrid(model, placement, job["sram_gib"]) if placement in HYB else choose_chips(model, placement, job["sram_gib"])
         sram = job["sram_gib"]
         if tp_pp is None:
             raise ValueError(f"over {MAX_CHIPS} chips per instance")
@@ -320,6 +363,12 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
     if "max_batch" in job:                              # INV-18: the running-row limit of an instance (default 256)
         cfg = replace(cfg, max_decode_batch=job["max_batch"])
     return cfg, dict(tp=tp, pp=pp, ep=ep, chips_per_instance=n_chips, sram_gib=sram, node=job.get("node", 7))
+
+
+def _pct(xs: list, q: float):
+    """INV-48 (opt-in via the job key ``ttft``): the q-quantile of a list (nearest rank), None when empty."""
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
 
 
 def measure(job: dict) -> dict:
@@ -362,6 +411,8 @@ def measure(job: dict) -> dict:
             "latency_p50": tasks["latency_s"]["p50"], "latency_p95": tasks["latency_s"]["p95"],
             "energy_p50": tasks["energy_j"]["p50"], "j_per_success": tasks["j_per_successful_task"],
             "tok_s_user_p50": tp_[len(tp_) // 2] if tp_ else None, "tok_s_device": toks / (hi - lo) / devices,
+            **({"ttft_p50": _pct([r.ttft for r in reqs if r.finish is not None and r.ttft is not None], 0.5),
+                "ttft_p95": _pct([r.ttft for r in reqs if r.finish is not None and r.ttft is not None], 0.95)} if job.get("ttft") else {}),
             "slo_attainment": m["throughput"]["slo_attainment"], "concurrent_sessions": inprog, "tool_wait_frac": tool_frac,
             "avg_power_w": m["energy"]["avg_power_W"],
             **({"stage_busy_frac": sum(i.stage_busy for i in res.instances) / (sum(i.busy for i in res.instances) * info["pp"])}
