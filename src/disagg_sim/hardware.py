@@ -464,6 +464,35 @@ LINKS = {
 }
 
 
+# Brief INV-49: one evidenced link latency per ring step for each link class, as low / middle / high (microseconds). The ring all-reduce of ``CostModel`` charges
+# ``2 (n - 1)`` steps, so a group of n chips pays 2 (n - 1) x the step: 8 chips 14 steps, 7 chips 12, 4 chips 6, 2 chips 2. The legacy presets in ``LINKS`` (5 us on
+# every NVLink entry) are kept unchanged so that every result run before INV-49 reproduces; new work uses ``link_at`` with the middle value.
+#   scale-up switch (NVLink class): measured. 0.17 = the tuned best case, 8-byte all-reduce on 8 GPUs 2.3 us (NVIDIA developer forum, 24 Nov 2025, a user's tuning of
+#   nccl-tests on 8 H800/H200: "the minimum latency for the same 8-byte test reaches about 2.3 us"; 14 steps); 0.4 = a purpose-built low-latency kernel, 2.37 us on 4 GB200
+#   (arXiv 2607.16100, 17 Jul 2026, Fig. 1: "from 11.0 us for NCCL ring to 2.37 us"; 6 steps; its speed-of-light bound is 1.404 us); 1.8 = NCCL's default ring on the same 4 GPUs, 11.0 us (6 steps).
+#   Ethernet scale-up: 0.4 = "sub-400ns XPU-to-XPU communication latency, including the switch transit time" (Broadcom Tomahawk Ultra release, 15 Jul 2025, a one-way hop, so
+#   a lower bound); middle and high are judgement (2x and 7.5x the lower bound), no all-reduce measurement read.
+#   board SerDes and in package: judgement; no source read states a collective step time (UCIe's sub-2 ns is a link figure, and an L2 round trip on a GB200 is 0.306 us,
+#   arXiv 2607.16100), so the in-package values sit near that round trip and the board values between in-package and the switch.
+LINK_LATENCY_US = {
+    "scale-up-switch": (0.17, 0.4, 1.8),
+    "ethernet-scale-up": (0.4, 0.8, 3.0),
+    "board-serdes": (0.15, 0.35, 1.0),
+    "in-package": (0.15, 0.25, 0.5),
+}
+LINK_LEVELS = ("low", "middle", "high")
+
+
+def link_at(base: str, level: str = "middle", cls: str = "scale-up-switch") -> str:
+    """A ``LINKS`` key for ``base`` with the INV-49 per-ring-step latency of ``cls`` at ``level`` (low, middle, high); registered once, the default entries untouched."""
+    from dataclasses import replace
+    us = LINK_LATENCY_US[cls][LINK_LEVELS.index(level)]
+    key = f"{base}@{cls}:{level}"
+    if key not in LINKS:
+        LINKS[key] = replace(LINKS[base], name=f"{LINKS[base].name}, {us:g} us per step ({cls}, {level})", latency=us * 1e-6)
+    return key
+
+
 # ─────────────────────────────────────────── KV hand-off compression ──
 @dataclass(frozen=True)
 class KVCompression:
