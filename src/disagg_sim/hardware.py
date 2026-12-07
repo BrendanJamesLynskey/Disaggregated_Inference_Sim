@@ -608,6 +608,14 @@ class LeverStepCost(StepCost):
 
 
 @dataclass(frozen=True)
+class OverlapStepCost(LeverStepCost):
+    """Brief INV-46: a pipeline-overlap step (INV-10) that also says how it was cut: ``stage_times`` = (micro-batches, period s, busy s of a first, a middle and a
+    last stage per micro-batch). Only read by the opt-in stage log of ``sim.Instance``; every other field is the ``LeverStepCost``'s."""
+
+    stage_times: tuple = ()
+
+
+@dataclass(frozen=True)
 class StagedStepCost(LeverStepCost):
     """Brief INV-18 (``Parallel.pipeline`` "stages"): one micro-batch's pass, stage by stage. ``time`` is the trip through an
     empty pipeline (every stage, every hop, the per-step overhead): what the micro-batch takes when it never waits.
@@ -1091,6 +1099,7 @@ class CostModel:
             cbytes += layers * a2a
         hop = act / link.bandwidth + link.latency
         total_t, max_t, ej, ecj, emj, comm_s, bounds = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, {}
+        kind_t: dict = {}
         # Three kinds of stage: the first (embedding rows), the last (LM head) and the identical ones between (pp >= 2 here).
         for kind, count in (("first", 1), ("mid", pp - 2), ("last", 1)):
             if count == 0:
@@ -1104,6 +1113,7 @@ class CostModel:
                 ec = ec * (flops / f_eff)
             c = ct + (hop if kind != "last" else 0.0)
             T = t + c
+            kind_t[kind] = T
             total_t += count * T
             max_t = max(max_t, T)
             comm_s += count * c
@@ -1113,8 +1123,8 @@ class CostModel:
         bound = max(bounds, key=bounds.get)
         comm_time = period * comm_s / total_t if total_t else 0.0
         comm_bytes = mb * (pp * cbytes + (pp - 1) * act)
-        return LeverStepCost(flops, mb * wbytes + obytes, period + self.step_overhead, bound, ej, ecj, emj,
-                             comm_time, comm_bytes * 8 * link.pj_per_bit * 1e-12, 0.0, mb * total_t)
+        return OverlapStepCost(flops, mb * wbytes + obytes, period + self.step_overhead, bound, ej, ecj, emj,
+                             comm_time, comm_bytes * 8 * link.pj_per_bit * 1e-12, 0.0, mb * total_t, (mb, period) + tuple(kind_t.get(k, 0.0) for k in ("first", "mid", "last")))
 
     def _parallel_stages(self, flops: float, wbytes: float, obytes: float, tokens: int, head_rows: int) -> StagedStepCost:
         """Brief INV-18: the pass of ONE micro-batch (all of ``tokens``) through every pipeline stage, as the per-stage servers

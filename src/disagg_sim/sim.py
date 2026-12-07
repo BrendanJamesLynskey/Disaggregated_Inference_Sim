@@ -241,6 +241,11 @@ class Instance:
         self.comm_time = 0.0        # brief 20A2: scale-up link seconds (parallelism) ...
         self.comm_j = 0.0           # ... and joules
         self.stage_busy = 0.0       # brief INV-10: stage-seconds busy, summed over pipeline stages (pipeline overlap only)
+        # brief INV-46: opt-in per-stage log of a pipeline-overlap instance. Setting ``stage_log_window = (t_lo, t_hi)`` makes every step that starts inside the window
+        # append (start s, step s, micro-batches, period s, busy s of a first / middle / last stage per micro-batch, dynamic watts of a stage's chips while busy) to
+        # ``stage_log``. Default None: nothing is recorded and nothing changes.
+        self.stage_log_window: tuple | None = None
+        self.stage_log: list = []
         self.draft_time = 0.0       # speculative decoding: seconds of draft passes
         self.sched_exposed = 0.0    # brief INV-12: seconds a step waited for its scheduling decision
         self.sched_decisions = 0    # ... decisions taken, host-link bytes they moved, events (hit checks, KV choices) folded in
@@ -302,6 +307,11 @@ class Instance:
             self.comm_j += cost.comm_j
             self.stage_busy += cost.stage_busy_s
             self.draft_time += cost.draft_time
+            w = self.stage_log_window
+            if w is not None and cost.stage_times and w[0] <= start < w[1]:
+                tp = self.cost.parallel.tp if self.cost.parallel else 1
+                self.stage_log.append((start, cost.time) + cost.stage_times[:1] + cost.stage_times[1:2] + cost.stage_times[2:]
+                                      + ((cost.compute_j + cost.memory_j) / (tp * cost.stage_busy_s) if cost.stage_busy_s else 0.0,))
         if cost.bound == "compute":
             self.compute_bound_time += cost.time
         self._last_end = self.env.now
