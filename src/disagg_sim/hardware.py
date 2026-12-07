@@ -461,6 +461,8 @@ LINKS = {
     # Scale-up links inside an instance (brief 20A2): an A100's NVLink 3 (600 GB/s both ways) and a B200's NVLink 5.
     "nvlink3": Link("NVLink 3 (one direction)", bandwidth=300 * GB, latency=5e-6, pj_per_bit=5.0),
     "nvlink5": Link("NVLink 5 (one direction)", bandwidth=900 * GB, latency=5e-6, pj_per_bit=5.0),
+    # INV-51: Ethernet chip to chip of the GDDR6 many-chip design: 10 x 400 GbE a chip (vendor spec page); 4 of the 10 on one tensor ring = 200 GB/s one direction (ASSUMPTION)
+    "eth-mesh": Link("400 GbE mesh, 4 links on the ring", bandwidth=200 * GB, latency=5e-6, pj_per_bit=15.0),
 }
 
 

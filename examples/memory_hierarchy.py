@@ -152,7 +152,12 @@ def check_inv05(path: Path = INV05) -> bool:
 LP_UNIT = dict(gb=4, bw=19.2e9, pj_bit=INV05_PJ_PER_BIT["lpddr5_bit"], bg_w=0.06, phy_mm2=1.4, rc_gb=2.0 / 64)
 DDR5_UNIT = dict(gb=64, bw=51.2e9, pj_bit=12.0, bg_w=2.0, phy_mm2=5.0, rc_gb=0.025)
 HBM_PHY_ALLOWANCE_MM2 = 4 * 13.0           # the 350 mm2 logic allowance already holds four HBM3e PHYs (catalogue 13 mm2 each): ASSUMPTION
-NOHBM = {"lp2": (LP_UNIT, 16), "lp4": (LP_UNIT, 32), "lp8": (LP_UNIT, 64), "ddr5-8": (DDR5_UNIT, 8), "lp4-sram": (LP_UNIT, 32)}
+# INV-51: a GDDR6 many-chip chip from public figures (vendor spec page, read 7 Dec 2026: 32 chips, 1 TB GDDR6 at 16 TB/s, 6.2 GB SRAM, 23 PFLOP/s block FP8, 10 x 400 GbE per chip):
+# per chip 32 GB at 512 GB/s (eight 4 GB devices at 64 GB/s) and 190 MB of SRAM in front (sram_gib 0.177). Energy per bit (7 pJ), background power (0.3 W a device), PHY area
+# (2.5 mm2 a device) and cost per GB (0.031, as LPDDR5X) are ASSUMPTIONS: no GDDR6 row exists in INV-05 or INV-33.
+GDDR6_UNIT = dict(gb=4, bw=64e9, pj_bit=7.0, bg_w=0.3, phy_mm2=2.5, rc_gb=2.0 / 64)
+NOHBM = {"lp2": (LP_UNIT, 16), "lp4": (LP_UNIT, 32), "lp8": (LP_UNIT, 64), "ddr5-8": (DDR5_UNIT, 8), "lp4-sram": (LP_UNIT, 32), "gddr6": (GDDR6_UNIT, 8)}
+SRAM_FRONT = ("lp4-sram", "gddr6")
 
 
 # INV-48 (RQ-31): the hybrid design point, opt-in placements (absent from every earlier job, so every earlier number is unchanged). Weights in SRAM
@@ -177,7 +182,7 @@ def nohbm_dram(placement: str) -> dict:
 
 
 def no_sram(placement: str) -> bool:
-    return placement.startswith("hbm") or (placement in NOHBM and placement != "lp4-sram")
+    return placement.startswith("hbm") or (placement in NOHBM and placement not in SRAM_FRONT)
 
 
 # ───────────────────────────────────────────────────────── the device family and its cost ──
@@ -337,6 +342,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
             raise ValueError(f"over {MAX_CHIPS} chips per instance")
         if job.get("tp_force") and tp_pp[1] == 1:       # INV-26 (opt-in, absent from every earlier job): more chips than the capacity rule, for bandwidth
             tp_pp = (max(tp_pp[0], job["tp_force"]), 1)
+            if job.get("pp_force"):                     # INV-51 (opt-in, absent from every earlier job): a pipeline of pp_force stages of tp_force chips
+                tp_pp = (tp_pp[0], job["pp_force"])
     tp, pp = tp_pp
     ep = tp if (model.is_moe and tp > 1) else 1
     par = Parallel(tp=tp, pp=pp, ep=ep, expert_imbalance=job.get("imbalance", EXPERT_IMBALANCE) if model.is_moe else 1.0,
