@@ -55,14 +55,18 @@ DESIGNS = {
             "speed": dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=40, **FP8),
             "h100": dict(placement="h100", sram_gib=0.0, kv="park-host", tp_force=4, **FP8),
             "b200": dict(placement="b200", sram_gib=0.0, kv="park-host", tp_force=2, **FP8),
-            "lp8": dict(placement="lp8", sram_gib=0.0, kv="native", tp_force=8, **FP8)},
+            "lp8": dict(placement="lp8", sram_gib=0.0, kv="native", tp_force=8, **FP8),
+            "speed-bf16": dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=40)},
     "8b": {"capacity": dict(placement="hbm-4", sram_gib=0.0, kv="native", **FP8),
            "speed": dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=4, **FP8),
            "h100": dict(placement="h100", sram_gib=0.0, kv="park-host", **FP8),
            "b200": dict(placement="b200", sram_gib=0.0, kv="park-host", **FP8),
-           "lp8": dict(placement="lp8", sram_gib=0.0, kv="native", tp_force=8, **FP8)},
+           "lp8": dict(placement="lp8", sram_gib=0.0, kv="native", tp_force=8, **FP8),
+           "speed-bf16": dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=4)},
 }
-ORDER = ["capacity", "speed", "h100", "b200", "lp8"]
+# "speed-bf16" is the speed-first chip at INV-20's and INV-28's BF16 weights (more SRAM chips, a longer pipeline), kept beside the FP8 design to show how much
+# the per-user speed of the SRAM design depends on the chip count.
+ORDER = ["capacity", "speed", "h100", "b200", "lp8", "speed-bf16"]
 
 
 def say(msg: str) -> None:
@@ -316,12 +320,21 @@ def load_points() -> dict:
 
 def report() -> None:
     pts = load_points()
-    rows = [dict(zip(("size", "scenario", "design", "seed", "n"), k), **v) for k, v in sorted(pts.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3], 0 if kv[0][4] == "light" else kv[0][4]))]
+    def short(x):                      # six significant figures: the cache keeps the full values
+        if isinstance(x, float):
+            return float(f"{x:.6g}")
+        if isinstance(x, dict):
+            return {a: short(b) for a, b in x.items() if a != "job"}
+        if isinstance(x, list):
+            return [short(a) for a in x]
+        return x
+
+    rows = [short(dict(zip(("size", "scenario", "design", "seed", "n"), k), **v)) for k, v in sorted(pts.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], kv[0][3], 0 if kv[0][4] == "light" else kv[0][4]))]
     meta = {"rung": "R4 (system-level simulation; nothing measured on hardware)", "stack": mh.STACK, "slo_target": mh.SLO_TARGET, "scenarios": SCEN,
             "deadline_factor": DEADLINE, "first_call_ttft_s": um.FIRST_TTFT, "counts": list(COUNTS), "top_count": N_TOP, "refine_tol": REFINE_TOL, "seeds": list(SEEDS),
             "usd_kwh": mh.USD_PER_KWH, "pue": mh.PUE, "designs": DESIGNS, "weights": "FP8 (W8A8)", "runs": len(rows)}
     cc = HERE / "latency_at_concurrency_crosscheck.json"
-    OUT.write_text(json.dumps({"meta": meta, "points": rows, "crosscheck": json.loads(cc.read_text()) if cc.exists() else None}, indent=1, default=str))
+    OUT.write_text(json.dumps({"meta": meta, "points": rows, "crosscheck": json.loads(cc.read_text()) if cc.exists() else None}, separators=(",", ":"), default=str))
     print(f"{len(rows)} points -> {OUT}")
 
 
