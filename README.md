@@ -746,3 +746,7 @@ series on the [LLMs hub](https://github.com/BrendanJamesLynskey/LLMs).
 ## Licence
 
 MIT — see [`LICENSE`](LICENSE).
+
+## INV-48: a hybrid design point (SRAM weights, DRAM KV tier)
+
+Opt-in placements `hyb-hbm1`, `hyb-hbm2`, `hyb-hbm4` and `hyb-lpddr` in `examples/memory_hierarchy.py`: the speed-first chip (1 GiB SRAM, `sram_holds_kv` False, weights in SRAM over N chips, the KV in the attached DRAM tier of one, two or four HBM3e stacks or the LPDDR5X pool) with the chip count set by SRAM capacity (`choose_chips_hybrid`: the heaviest layer stage and the whole weight set fit 90% of 90% of the SRAM; the embedding table is in the DRAM tier and not charged; 160 chips at Llama-3-70B BF16 against 280, 20 against 24 at 8B). The job key `ttft` adds the first-token quantiles to a run's record. `examples/inv48_hybrid.py` brackets the designs in INV-40's cells (`--plan`, `--wait`, `--report`; `--which heavy|light|pass2|link1`, `--park`), `examples/inv48_step_trace.py` splits one session's decode step into its terms at 5, 2, 1 and 0.5 microseconds per ring step (INV-47b's arithmetic). Every earlier job is unchanged (`tests/test_hybrid_inv48.py`). The write-up is the Inference Architecture Lab's `results/investigation/inv48_hybrid_sram_kv.md`.

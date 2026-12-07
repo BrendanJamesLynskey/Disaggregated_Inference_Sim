@@ -53,6 +53,15 @@ for _size, _mb in (("70b", 20), ("8b", 4)):
     sv.DESIGNS[_size]["hyb-hbm1-park"] = dict(placement="hyb-hbm1", sram_gib=1.0, kv="park-host", pp_mb=_mb)      # KV parked in host DRAM over each tool wait (INV-36's policy)
 PARK = ("hyb-hbm1-park",)
 
+# INV-48 follow-up to INV-47b: the link latency per all-reduce ring step at 1 microsecond instead of the preset's 5 (default results unchanged), the three designs
+# whose device preset is NVLink 5, in the headline cells.
+import latency_at_concurrency as _L  # noqa: E402
+_L1 = _L._link_with_latency("nvlink5", 1.0)
+for _size in ("70b", "8b"):
+    for _d, _base in (("capacity-l1", "capacity"), ("speed-l1", "speed"), ("hyb-hbm1-l1", "hyb-hbm1")):
+        sv.DESIGNS[_size][_d] = dict(sv.DESIGNS[_size][_base], link=_L1)
+L1 = ("capacity-l1", "speed-l1", "hyb-hbm1-l1")
+
 C70 = {c[0]: c for c in cm.cell_order("70b")}
 C8 = {c[0]: c for c in cm.cell_order("8b")}
 CODING = ["70B shape t=0, 2% tool share", "70B shape t=0, 90% tool share"]
@@ -166,13 +175,19 @@ def heavy_tasks() -> list[tuple]:
     return [t for t in out if not (t[2] in BASE and have_baseline(t[0], t[1], t[2]))]
 
 
+def link1_tasks() -> list[tuple]:
+    """The 1 microsecond link sensitivity: seed 1 in four headline cells, seeds 2 and 3 in the 70B coding corner at 2% tool share."""
+    c4 = [C70[CODING[0]], C70[CELLS70[2]], PRESET_CELLS[0], C8[CELLS8[0]]]
+    return [(c, 1, d) for c in c4 for d in L1] + [(C70[CODING[0]], s_, d) for s_ in (2, 3) for d in L1]
+
+
 def heavy(t: tuple) -> bool:
     """The 70B cells at 90% tool share: brackets of 2,000 to 5,000 sessions whose runs need several GB each."""
     return t[0][1] == "70b" and t[0][3] == 0.90
 
 
 def main_run(workers: int, plan: bool, park: bool = False, which: str = "all", seeds: str = "", reverse: bool = False) -> None:
-    todo_all = [t for t in (heavy_tasks() if which == "pass2" else park_tasks() if park else tasks()) if which == "pass2" or (which == "all" or (which == "heavy") == heavy(t)) and (not seeds or str(t[1]) in seeds.split(","))]
+    todo_all = [t for t in (link1_tasks() if which == "link1" else heavy_tasks() if which == "pass2" else park_tasks() if park else tasks()) if which in ("pass2", "link1") or (which == "all" or (which == "heavy") == heavy(t)) and (not seeds or str(t[1]) in seeds.split(","))]
     done = load_done()
     todo = [t for t in todo_all if cm.task_key(*t) not in done]
     if reverse:
@@ -208,7 +223,7 @@ def build() -> dict:
         ent = {"cell": cell[0], "size": cell[1], "t": cell[2], "share": cell[3], "preset": cell[4], "seeds": {}}
         for seed in SEEDS:
             per = {}
-            for d in BASE + HYB + SWEEP + PARK:
+            for d in BASE + HYB + SWEEP + PARK + L1:
                 k = cm.task_key(cell, seed, d)
                 r = new.get(k) or old.get(k)
                 if r:
@@ -231,7 +246,7 @@ def main() -> None:
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--reverse", action="store_true", help="run the tasks last first (a second process on the same list)")
     ap.add_argument("--seeds", default="", help="only these seeds, e.g. 3 (a second process on the heavy brackets)")
-    ap.add_argument("--which", default="all", choices=["all", "heavy", "light", "pass2"], help="heavy: the 70B 90% tool share brackets only; light: all the others (run with one worker each when memory is short)")
+    ap.add_argument("--which", default="all", choices=["all", "heavy", "light", "pass2", "link1"], help="heavy: the 70B 90% tool share brackets only; light: all the others (run with one worker each when memory is short)")
     ap.add_argument("--park", action="store_true", help="the KV-parking check (hybrid with park-host) instead of the main set")
     ap.add_argument("--light", action="store_true", help="the light-load runs with time to first token of the baselines INV-20 bracketed")
     ap.add_argument("--report", action="store_true")
