@@ -38,6 +38,9 @@ for _lv in ("middle", "high"):
     _t, _L = TAG[_lv], link_at("nvlink5", _lv)
     sv.DESIGNS["70b"][f"spd-fp8-{_t}"] = dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=40, link=_L, **FP8)
     sv.DESIGNS["70b"][f"hyb-fp8-{_t}"] = dict(placement="hyb-hbm1", sram_gib=1.0, kv="native", pp_mb=10, link=_L, **FP8)
+    # sensitivity to the micro-batch count (stage 7): the speed-first chip with micro-batches = pipeline stages (16) and the hybrid with twice its stages (20)
+    sv.DESIGNS["70b"][f"spd16-fp8-{_t}"] = dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=16, link=_L, **FP8)
+    sv.DESIGNS["70b"][f"hyb20-fp8-{_t}"] = dict(placement="hyb-hbm1", sram_gib=1.0, kv="native", pp_mb=20, link=_L, **FP8)
     sv.DESIGNS["8b"][f"spd-fp8-{_t}"] = dict(placement="sram+hbm-kv", sram_gib=1.0, kv="native", pp_mb=4, link=_L, **FP8)
     sv.DESIGNS["8b"][f"hyb-fp8-{_t}"] = dict(placement="hyb-hbm1", sram_gib=1.0, kv="native", pp_mb=2, link=_L, **FP8)
     sv.DESIGNS["8b"][f"cap8-fp8-{_t}"] = dict(placement="hbm-4", sram_gib=0.0, kv="native", link=_L, **FP8)
@@ -77,6 +80,8 @@ def stage_tasks(stage: int) -> list[tuple]:
         out += [(c, 1, dn(d, HI)) for c in (MEAS, C90, REA) for d in D + ("cap-fp8",)]
     elif stage == 6:
         out += [(CODING, sd, dn(d, HI)) for sd in (2, 3) for d in D]
+    elif stage == 7:
+        out += [(c, 1, dn(d, MID)) for c in (CODING, MEAS) for d in ("spd16-fp8", "hyb20-fp8")]
     return out
 
 
@@ -177,7 +182,7 @@ def sizing() -> dict:
 def report() -> None:
     done = {**load_ref(), **h.load_done(h.BRACKETS)}
     rows = []
-    keep = {"capacity", "cap-fp8", "speed", "hyb-hbm1", "spd-fp8", "hyb-fp8", "cap8-fp8"}
+    keep = {"capacity", "cap-fp8", "speed", "hyb-hbm1", "spd-fp8", "hyb-fp8", "cap8-fp8", "spd16-fp8", "hyb20-fp8"}
     for r in done.values():
         base, lv = r["design"].rsplit("-", 1)
         if base not in keep or lv not in ("mid", "hi") or r["cell"] not in {c[0] for c in (CODING, MEAS, REA, C90, E8)}:
