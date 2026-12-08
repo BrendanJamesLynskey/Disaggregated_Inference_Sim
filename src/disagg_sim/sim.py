@@ -147,6 +147,15 @@ class SimConfig:
     sched_event_bytes: int = 64
     # Brief INV-37 (RQ-28): host CPU cores shared by the instances (hostcpu.HostCpu); None (the default) charges nothing.
     host_cpu: HostCpu | None = None
+    # Brief INV-50 (a decode pool beside a prefill pool; disaggregated scheduled mode; both default off and change nothing). ``decode_resident``: a session's KV
+    # stays on the decode pool across a tool wait (``tool_wait_kv`` keep / swap / adaptive, as colocated) and the next step, a small tool-result prefill, runs on the
+    # decode instance that holds it; only a session's first call (or a step whose parked KV was dropped) goes through the prefill pool and crosses the link.
+    # Off: every step goes through the prefill pool and its whole prompt KV crosses the link again. ``kv_stream``: the hand-off is streamed layer by layer while
+    # the prefill runs: the prefill instance's link is held only for what the prefill did not cover plus the last layer, not for the whole transfer after it.
+    decode_resident: bool = False
+    kv_stream: bool = False
+    prefill_affinity: bool = False              # brief INV-50: a step goes to the prefill instance that served its session's previous step (its prefix cache is there)
+    prefill_pool_budget: int | None = None      # brief INV-50: the prefill pool's own token budget per step (None: ``max_num_batched_tokens``)
 
     @property
     def scheduled(self) -> bool:
@@ -1680,6 +1689,8 @@ class ScheduledPrefillInstance(ScheduledInstance):
         if self.policy == "decode-priority":
             self.policy = "prefill-priority"
         self.held: dict[int, tuple] = {}       # rid -> (units, pinned segments) until the hand-off lands
+        if sim.cfg.prefill_pool_budget is not None:
+            self.budget = sim.cfg.prefill_pool_budget
 
     def load(self) -> float:
         # as PrefillInstance: queued prompts plus those admitted and not yet finished
@@ -1700,6 +1711,8 @@ class ScheduledPrefillInstance(ScheduledInstance):
         self.insert_chain(r)
         self.emit_first_token(r)
         _remove(self.running, r)
+        if self.sim.cfg.prefill_affinity:
+            self.sim.pf_of[r.rid] = self
         if r.output_len <= 1:
             self.release(r)
             self.sim.finish(r)
@@ -1797,6 +1810,7 @@ class LinkStats:
     wait: float = 0.0
     energy: float = 0.0              # the link's own energy
     handoff_bytes: float = 0.0       # hand-off bytes before compression
+    hidden: float = 0.0              # brief INV-50 (kv_stream): transfer seconds that ran under the prefill
 
 
 @dataclass
@@ -1835,6 +1849,7 @@ class Simulation:
         self.samples: list[dict] = []
         # closed-loop sessions (Request.after): released when their predecessor finishes
         self.successor = {r.after: r for r in workload if r.after is not None}
+        self.pf_of: dict[int, "ScheduledPrefillInstance"] = {}      # brief INV-50 (prefill_affinity): the prefill instance that served a request
         # agent sessions (brief INV-02): sub-agents released by a spawning step, and joins that wait for sub-agents
         self.spawned: dict[int, list[Request]] = {}
         self.joins: dict[int, list[Request]] = {}
@@ -1928,7 +1943,9 @@ class Simulation:
             raise ValueError("kv_block_size and max_num_batched_tokens must be at least 1")
         if cfg.tool_wait_kv not in TOOL_WAIT_KV:
             raise ValueError(f"unknown tool_wait_kv {cfg.tool_wait_kv!r} (one of {', '.join(TOOL_WAIT_KV)})")
-        if cfg.tool_wait_kv != "discard" and cfg.mode != "colocated":
+        if cfg.decode_resident and (cfg.mode != "disagg" or cfg.tool_wait_kv == "discard"):
+            raise ValueError("decode_resident keeps a session's KV on the decode pool: mode='disagg' with tool_wait_kv keep, swap or adaptive")
+        if cfg.tool_wait_kv != "discard" and cfg.mode != "colocated" and not cfg.decode_resident:
             raise ValueError("tool_wait_kv keep, swap and adaptive park a session's KV on the instance that served it: "
                              "colocated mode only (disaggregated pools discard it, or restore it from the prefill "
                              "pool's prefix cache)")
@@ -2141,6 +2158,14 @@ class Simulation:
                 if dc.full_need(r) > dc.kv_cap or pf.full_need(r) > pf.kv_cap:
                     self._reject(r)
                     return
+                if r.after is not None and self.cfg.decode_resident:     # brief INV-50: the tool-result prefill runs where the KV is parked
+                    for i in self.decode:
+                        if r.after in i.parked:
+                            i.submit(r)
+                            return
+                if r.after is not None and self.cfg.prefill_affinity and r.after in self.pf_of:
+                    self.pf_of[r.after].submit(r)
+                    return
                 min(self.prefill, key=lambda i: i.load()).submit(r)
                 return
             inst = self.colocated[0]
@@ -2225,6 +2250,11 @@ class Simulation:
             r.kv_start = self.env.now
             stats.wait += r.kv_start - r.handoff_start
             t, nbytes, joules = self.transfer(r)
+            if self.cfg.kv_stream and r.prefill_start is not None:      # brief INV-50: layer by layer under the prefill
+                last = self.cfg.link.latency + (t - self.cfg.link.latency) / self.cfg.model.n_layers
+                t_eff = max(last, t - max(0.0, r.handoff_start - r.prefill_start))
+                stats.hidden += t - t_eff
+                t = t_eff
             yield self.env.timeout(t)
         stats.busy += t
         stats.bytes += nbytes
