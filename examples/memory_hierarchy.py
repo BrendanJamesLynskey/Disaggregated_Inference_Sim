@@ -69,7 +69,7 @@ from agentic import (PARETO_N, N_SESSIONS, SAMPLE_DT, SEED, REF_RATE, _spans, cl
                      steady_window, wait_for_room)
 from disagg_sim.agent_metrics import summarise_tasks, task_table  # noqa: E402
 from disagg_sim.hardware import (B200, H100_SXM, LINKS, LLAMA3_70B, LLAMA3_8B, MIXTRAL_8X7B, TB, Accelerator, Link,  # noqa: E402
-                                 Parallel)
+                                 Parallel, QUANT_FORMATS)
 from disagg_sim.metrics import summarise  # noqa: E402
 from disagg_sim.sim import SimConfig, simulate  # noqa: E402
 from disagg_sim.workload import AGENT_WORKLOADS  # noqa: E402
@@ -318,6 +318,10 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
     model = MODELS[job["model"]] if job["model"] in MODELS else HW_MODELS[job["model"]]    # INV-16: shapes outside the INV-08 screen
     if job.get("weights_fp8"):
         model = replace(model, weight_bytes=1.0)
+    if job.get("weights_fp4"):                          # INV-54 (opt-in, absent from every earlier job): block-scaled 4-bit weights, 4.25 bits a weight (QUANT_FORMATS["fp4"])
+        model = replace(model, weight_bytes=QUANT_FORMATS["fp4"])
+    if job.get("weight_read_scale"):                    # INV-54 (opt-in): weight traffic per step times this factor (the derated gain of a narrower format); residency unchanged
+        model = replace(model, weight_read_scale=job["weight_read_scale"])
     if job.get("kv_scale"):                             # INV-16: absent from every earlier job
         model = replace(model, kv_scale=job["kv_scale"])
     if job.get("attn_flops_scale"):                     # INV-55: absent from every earlier job
@@ -369,6 +373,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
                     max_num_batched_tokens=8192, ttft_slo=w.ttft_slo, tpot_slo=w.tpot_slo, sample_dt=SAMPLE_DT,
                     tool_wait_estimate=mean_wait(preset) * job.get("wait_scale", 1.0), host_link=host, parallel=par)
     cfg = replace(cfg, **over)
+    if job.get("weight_fmt") == "fp4":                  # INV-54 (opt-in): FP4 matmul units on the generic chip, `fp4_x` times the BF16 rate (default 4.0, twice FP8 as on the B200 listing)
+        cfg = replace(cfg, device=replace(cfg.device, native_formats=cfg.device.native_formats + (("fp4", job.get("fp4_x", 4.0)),)))
     if job.get("weight_fmt"):                           # INV-26 (opt-in, absent from every earlier job): weights and compute in this format (W8A8 for "fp8")
         cfg = replace(cfg, weight_format=job["weight_fmt"], compute_format=job["weight_fmt"])
     if "max_batch" in job:                              # INV-18: the running-row limit of an instance (default 256)

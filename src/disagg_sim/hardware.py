@@ -119,6 +119,10 @@ class ModelSpec:
     # A sliding window or a hybrid with constant-state layers does less (its KV multiple), absorbed latent attention more (see examples/inv55_attention_types.py).
     attn_flops_scale: float = 1.0
     attn_prefill_scale: float = 1.0
+    # Weight traffic per forward pass as a multiple of the stored bytes (brief INV-54): 1.0 = off (the product with 1.0 is exact, so every earlier number is bit-identical).
+    # Above 1.0 it derates the gain of a narrower weight format in the step time (dequantisation and scale reads: practitioners see about 1.4x a precision step, not 2x)
+    # while the residency, and so the chip count and the KV room, stay at the stored bytes.
+    weight_read_scale: float = 1.0
 
     def __post_init__(self):
         if self.prefill_lm_head not in ("all", "last"):
@@ -256,8 +260,8 @@ class ModelSpec:
         if self.n_experts:
             per_layer = self.moe_fixed_params_per_layer + self.experts_touched(tokens) * self.expert_params
             return ((self.n_layers * per_layer + self.vocab * self.d_model) * self.weight_bytes
-                    + tokens * self.embedding_row_bytes)
-        return self.weight_bytes_streamed + tokens * self.embedding_row_bytes
+                    + tokens * self.embedding_row_bytes) * self.weight_read_scale
+        return (self.weight_bytes_streamed + tokens * self.embedding_row_bytes) * self.weight_read_scale
 
     @cached_property
     def kv_bytes_per_token(self) -> float:
