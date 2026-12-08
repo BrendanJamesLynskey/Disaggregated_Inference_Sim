@@ -34,6 +34,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "src"))
 import corrected_map as cm  # noqa: E402
 import inv48_hybrid as h  # noqa: E402
+import memory_hierarchy as mh  # noqa: E402
 import inv52_sram_fp8 as i52  # noqa: E402  (registers INV-51/52's FP8 designs and points ``h`` at INV-52's files; overridden below)
 import speed_vs_capacity as sv  # noqa: E402
 from agentic import clean  # noqa: E402
@@ -153,8 +154,6 @@ def dname(base: str, variant: str, cell_key: str) -> str:
 
 
 def register() -> None:
-    if not MULT.exists():
-        return
     for ck in CELLS:
         for b, d in BASES.items():
             for v in VARIANTS + VARIANTS_B:
@@ -180,7 +179,7 @@ def stage_tasks(stage: int) -> list[tuple]:
     """Stages in priority order (each is a list of (cell, seed, design) brackets).
     1 coding cell, capacity-first, every attention type, seed 1 (cheap); 2 coding cell, speed-first, mla, sw8k and h8, seed 1; 3 capacity-first in the measured, public, reasoning and
     90% tool share cells, seed 1; 4 coding cell seeds 2 and 3, capacity-first; 5 commodity GPUs (B200 then H100) in the measured, public and reasoning cells, reference and mla, sw8k, h8, seed 1;
-    6 coding cell speed-first seeds 2 and 3 (mla, h8); 7 speed-first in the other cells (mla, h8), seed 1; 8 sw32k and h4 speed-first, coding cell, seed 1; 9 capacity-first on one and two chips, coding cell, gqa, mla, h8; 10 the same on four and six chips."""
+    6 coding cell speed-first seeds 2 and 3 (mla, h8); 7 speed-first in the other cells (mla, h8), seed 1; 8 sw32k and h4 speed-first, coding cell, seed 1; 9 capacity-first on one and two chips, coding cell, gqa, mla, h8; 10 the same on four and six chips; 11 capacity-first at 90% tool share."""
     V = VARIANTS
     out: list[tuple] = []
     if stage == 1:
@@ -188,17 +187,20 @@ def stage_tasks(stage: int) -> list[tuple]:
     elif stage == 2:
         out += [T("coding", 1, "spd", v) for v in ("mla", "h8", "sw8k")]
     elif stage == 3:
-        out += [T(c, 1, "cap", v) for c in ("measured", "public", "reasoning", "tool90") for v in V]
+        out += [T(c, 1, "cap", v) for c in ("measured", "public", "reasoning") for v in V]
     elif stage == 4:
         out += [T("coding", s, "cap", v) for s in (2, 3) for v in V]
     elif stage == 5:
-        out += [T(c, 1, g, v) for g in GPU for c in ("measured", "public", "reasoning") for v in ("gqa", "mla", "sw8k", "h8")]
+        out += [T(c, 1, "b200", v) for c in ("measured", "public", "reasoning") for v in ("gqa", "mla", "sw8k", "h8")]
+        out += [T("measured", 1, "h100", v) for v in ("gqa", "mla", "sw8k", "h8")]
     elif stage == 6:
         out += [T("coding", s, "spd", v) for s in (2, 3) for v in ("gqa", "mla", "h8")]       # the reference rows are INV-52's
     elif stage == 7:
-        out += [T(c, 1, "spd", v) for c in ("measured", "reasoning", "tool90") for v in ("mla", "h8")]
+        out += [T(c, 1, "spd", v) for c in ("measured", "reasoning") for v in ("mla", "h8")]
     elif stage == 8:
         out += [T("coding", 1, "spd", v) for v in ("sw32k", "h4")]
+    elif stage == 11:                     # the 90% tool share case, capacity-first (KV held over long waits: the case where KV capacity bound)
+        out += [T("tool90", 1, "cap", v) for v in V]
     elif stage == 10:                     # and on four and six chips, coding cell
         out += [T("coding", 1, b, v) for b in ("cap4", "cap6") for v in ("gqa", "mla", "h8")]
     elif stage == 9:                      # does the best chip count a copy move? capacity-first on one and two chips (three is stage 1), coding cell
@@ -236,8 +238,9 @@ BIND = HERE / "inv55_binding.jsonl"
 def bind_tasks() -> list[tuple]:
     """INV-25's doubling test at the first failing count of the variants' brackets (memory capacity, memory bandwidth, compute, and a no-link-latency run), as INV-51 and INV-52 ran it
     on the reference rows (their records are read, not re-run)."""
-    out = [T("coding", 1, b, v) for b in ("cap", "spd") for v in ("mla", "sw8k", "h8")]
+    out = [T("coding", 1, "cap", v) for v in ("mla", "sw8k", "h8")] + [T("coding", 1, "spd", "h8")]
     out += [T(c, 1, "cap", v) for c in ("measured", "reasoning") for v in ("mla", "h8")]
+    out += [T(c, 1, "b200", v) for c in ("measured", "reasoning") for v in ("gqa", "mla", "h8")]              # commodity GPUs (GPU brackets are quick)
     return out
 
 
@@ -301,7 +304,7 @@ def report() -> None:
                     if r is None:
                         continue
                     d = sv.DESIGNS["70b"][dname(base, v, ck)]
-                    rows.append(dict(r, cell_key=ck, base=base, variant=v, kv_scale=d.get("kv_scale", 1.0), attn_flops_scale=d.get("attn_flops_scale", 1.0), attn_prefill_scale=d.get("attn_prefill_scale", 1.0), placement=d["placement"], from_reference=k not in done))
+                    rows.append(dict(r, cell_key=ck, base=base, variant=v, kv_scale=d.get("kv_scale", 1.0), attn_flops_scale=d.get("attn_flops_scale", 1.0), attn_prefill_scale=d.get("attn_prefill_scale", 1.0), placement=d["placement"], sram_gib=d["sram_gib"], rule_usd_per_hour=mh.usd_per_hour(d["placement"], d["sram_gib"]), from_reference=k not in done))
     bind = {}
     if BIND.exists():
         bind = {json.loads(l)["key"]: json.loads(l) for l in BIND.read_text().splitlines() if l.strip()}

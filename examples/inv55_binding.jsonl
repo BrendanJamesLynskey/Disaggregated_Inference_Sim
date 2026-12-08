@@ -1,0 +1,14 @@
+{"key": "70B shape t=0, 2% tool share|1|cap-mla-ar", "hi": 130, "slo": {"base": 0.874820143884892, "kvcap": 0.874820143884892, "bw": 0.9690647482014388, "flops": 0.9989208633093525}}
+{"key": "70B shape t=0, 2% tool share|1|cap-sw8k-coding-ar", "hi": 240, "slo": {"base": 0.808704352176088, "kvcap": 0.808704352176088, "bw": 0.9486743371685843, "flops": 0.999799899949975}}
+{"key": "70B shape t=0, 2% tool share|1|cap-h8-coding-ar", "hi": 240, "slo": {"base": 0.8766383191595798, "kvcap": 0.8766383191595798, "bw": 0.9610805402701351, "flops": 0.99959979989995}}
+{"key": "70B `agent-measured` preset|1|cap-mla-ar", "hi": 95, "slo": {"base": 0.8723809523809524, "kvcap": 0.8723809523809524, "bw": 0.900952380952381, "flops": 0.9847619047619047}}
+{"key": "70B `agent-measured` preset|1|cap-h8-measured-ar", "hi": 220, "slo": {"base": 0.8983402489626556, "kvcap": 0.8983402489626556, "bw": 0.91701244813278, "flops": 0.9560165975103735}}
+{"key": "70B shape t=1, 2% tool share|1|cap-mla-ar", "hi": 600, "slo": {"base": 0.8843657817109144, "kvcap": 0.8843657817109144, "bw": 0.8831858407079646, "flops": 0.9073746312684365}}
+{"key": "70B shape t=1, 2% tool share|1|cap-h8-reasoning-ar", "hi": 600, "slo": {"base": 0.8873156342182891, "kvcap": 0.8873156342182891, "bw": 0.8955752212389381, "flops": 0.91976401179941}}
+{"key": "70B shape t=0, 2% tool share|1|spd-h8-coding-ar", "hi": 2400, "slo": {"base": 0.8438741307719245, "kvcap": 0.8438741307719245, "bw": 0.8459852919105508, "flops": 0.9860023012656961, "link": 1.0}}
+{"key": "70B `agent-measured` preset|1|b200-gqa-measured", "hi": 15, "slo": {"base": 0.8722466960352423, "kvcap": 0.947136563876652, "bw": 0.9515418502202643, "flops": 0.9647577092511013}}
+{"key": "70B `agent-measured` preset|1|b200-mla-ar", "hi": 50, "slo": {"base": 0.8974358974358975, "kvcap": 0.8754578754578755, "bw": 0.9340659340659341, "flops": 0.9597069597069597}}
+{"key": "70B `agent-measured` preset|1|b200-h8-measured-ar", "hi": 130, "slo": {"base": 0.8845070422535212, "kvcap": 0.8845070422535212, "bw": 0.9619718309859155, "flops": 0.976056338028169}}
+{"key": "70B shape t=1, 2% tool share|1|b200-gqa-reasoning", "hi": 200, "slo": {"base": 0.8738898756660746, "kvcap": 1.0, "bw": 0.9253996447602132, "flops": 0.8969804618117229}}
+{"key": "70B shape t=1, 2% tool share|1|b200-mla-ar", "hi": 600, "slo": {"base": 0.8572271386430679, "kvcap": 0.8572271386430679, "bw": 0.8619469026548673, "flops": 0.8707964601769912}}
+{"key": "70B shape t=1, 2% tool share|1|b200-h8-reasoning-ar", "hi": 600, "slo": {"base": 0.8666666666666667, "kvcap": 0.8666666666666667, "bw": 0.8631268436578171, "flops": 0.8855457227138643}}
