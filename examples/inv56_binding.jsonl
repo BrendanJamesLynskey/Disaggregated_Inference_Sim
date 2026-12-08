@@ -1,0 +1,8 @@
+{"key": "70B shape t=0, 2% tool share|1|cap-fp8-park-def-mid", "hi": 85, "slo": {"base": 0.8920454545454546, "kvcap": 0.9066558441558441, "bw": 0.9956709956709957, "flops": 0.9981060606060606}}
+{"key": "70B shape t=0, 50% tool share|1|cap-fp8-park-def-mid", "hi": 95, "slo": {"base": 0.7538153615211408, "kvcap": 0.9794846134600951, "bw": 0.9799849887415562, "flops": 0.9462096572429322}}
+{"key": "70B `agent-measured` preset|1|cap-fp8-park-def-mid", "hi": 45, "slo": {"base": 0.8303393213572854, "kvcap": 0.9181636726546906, "bw": 0.9520958083832335, "flops": 0.9121756487025948}}
+{"key": "70B shape t=0, 90% tool share|1|cap-fp8-mid", "hi": 140, "slo": {"base": 0.8757497857754927, "kvcap": 1.0, "bw": 0.8999143101970866, "flops": 0.9460154241645244}}
+{"key": "70B shape t=0, 90% tool share|1|cap-fp8-park-def-mid", "hi": 320, "slo": {"base": 0.8436369008050816, "kvcap": 0.8691927025629662, "bw": 0.9615924366644508, "flops": 0.937735430977177}}
+{"key": "70B shape t=0, 2% tool share|1|cap-fp8-mid", "hi": 95, "slo": {"base": 0.8749061796347261, "kvcap": 0.8749061796347261, "bw": 0.9889917438078559, "flops": 0.9977483112334251}}
+{"key": "70B `agent-measured` preset|1|cap-fp8-mid", "hi": 50, "slo": {"base": 0.8791208791208791, "kvcap": 0.8791208791208791, "bw": 0.967032967032967, "flops": 0.9743589743589743}}
+{"key": "70B shape t=0, 50% tool share|1|cap-fp8-mid", "hi": 120, "slo": {"base": 0.779795248213251, "kvcap": 0.9592428047131544, "bw": 0.8808190071469963, "flops": 0.8813984933359088}}

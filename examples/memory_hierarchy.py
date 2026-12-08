@@ -363,6 +363,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
         host = Link("LPDDR5X pool (per chip)", bandwidth=PARK_LPDDR_BW, latency=1e-6, pj_per_bit=INV05_PJ_PER_BIT["lpddr5_bit"])
     if kv != "native":
         host = replace(host, bandwidth=host.bandwidth * n_chips)       # ASSUMPTION: the KV is sharded over the chips, one link each
+        if job.get("host_bw_scale"):                                    # INV-56 (opt-in, absent from every earlier job): the host link's bandwidth times this factor
+            host = replace(host, bandwidth=host.bandwidth * job["host_bw_scale"])
     cfg = SimConfig(model=model, device=dev, devices_per_instance=n_chips, mode="colocated", n_colocated=2, kv_policy="paged",
                     max_num_batched_tokens=8192, ttft_slo=w.ttft_slo, tpot_slo=w.tpot_slo, sample_dt=SAMPLE_DT,
                     tool_wait_estimate=mean_wait(preset) * job.get("wait_scale", 1.0), host_link=host, parallel=par)
