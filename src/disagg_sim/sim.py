@@ -523,7 +523,7 @@ class FastDecodeInstance(DecodeInstance):
     def run(self):
         # Hoisted constants; no StepCost object per step.
         m, cm = self.cost.model, self.cost
-        fa, fb = 2 * m.matmul_params, 4 * m.n_layers * m.d_model
+        fa, fb = 2 * m.matmul_params, 4 * m.attn_nd
         w, er, kv = m.weight_bytes_streamed, m.embedding_row_bytes, m.kv_bytes_per_token
         step_time, overhead = cm.step_time_raw, cm.step_overhead
         fitted = cm._fit is not None         # brief INV-07: a fitted device model needs the step's shape

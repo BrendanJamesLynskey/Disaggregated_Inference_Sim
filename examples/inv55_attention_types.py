@@ -2,11 +2,14 @@
 
     python examples/inv55_attention_types.py --multiples | --plan [--stage N] | --run [--stage N] [--workers 2] | --report
 
-Rung R4 (system-level simulator; nothing measured on hardware). The simulator's ``kv_scale`` (INV-16, default 1.0, bit-identical) is the KV-bytes override: KV bytes per token
-as a multiple of the dense grouped-query formula of the 70B shape. No simulator code changed for this study. What the override does and does not do: it changes the bytes a
-token stores, moves and reads; it does NOT change attention arithmetic (the step cost keeps 4 x layers x d_model x context FLOPs), so for a sliding-window or hybrid model the
-simulated attention compute is an over-estimate and for latent attention (whose absorbed form does about 4 times the multiply-adds per cached value) an under-estimate; the lab's
-write-up gives the analytic compute and the size of the caveat.
+Rung R4 (system-level simulator; nothing measured on hardware). The simulator's ``kv_scale`` (INV-16, default 1.0, bit-identical) is the KV-bytes override: KV bytes per token as a multiple of the dense grouped-query formula of the 70B shape.
+It changes the bytes a token stores, moves and reads and nothing else; the step cost keeps 4 x layers x d_model x context FLOPs of attention. The reference rows showed that arithmetic
+matters here (at 48K tokens of context the doubling of compute regains the target as well as bandwidth does), so this study adds the arithmetic options named below.
+
+Two versions of each type are run. The main runs (``mla``, ``sw8k``, ...) set the KV bytes AND the attention arithmetic of the type through two simulator options (``kv_scale`` and
+``attn_flops_scale`` / ``attn_prefill_scale``, brief INV-55, default 1.0, bit-identical); the ``_b`` runs set the KV bytes only (the arithmetic stays dense), the first runs of the study, kept as
+the sensitivity. The arithmetic multiples: a window or a hybrid does its KV multiple of the dense work (decode and prompt), absorbed latent attention does 4.25 times the dense
+multiply-adds a cached position at decode and 1.25 times at prefill (analytic table in the lab's write-up).
 
 Attention types (all on the Llama-3-70B body, FP8 weights, FP8 KV from INV-06's stack, so only the KV differs from the reference):
 ``gqa`` the reference (kv_scale unset: the same job as INV-51 and INV-52, so their cached runs answer); ``mla`` 80 layers x (512 + 64) values against 80 x 2 x 8 x 128 (0.28125);
@@ -52,7 +55,9 @@ STATE_VALUES = 2 * 8192 * 16                         # one constant-state layer,
 STATE_BYTES, KV_BYTE = 2.0, 1.0                      # state held in 16 bits; the KV is FP8 in INV-06's stack
 WINDOWS = {"sw8k": 8192, "sw32k": 32768}
 HYBRIDS = {"h4": 4, "h8": 8}
-VARIANTS = ("gqa", "mla", "sw8k", "sw32k", "h4", "h8")
+VARIANTS = ("gqa", "mla", "sw8k", "sw32k", "h4", "h8")              # KV bytes and attention arithmetic both follow the attention type
+VARIANTS_B = tuple(v + "_b" for v in VARIANTS[1:])                  # KV bytes only (the first runs of this study, kept as the sensitivity: the arithmetic stays that of dense attention)
+MLA_ARITH, MLA_ARITH_PREFILL = 2 * (576 + 512) / (4 * D_HEAD), 2 * ((128 + 64) + 128) / (4 * D_HEAD)   # absorbed decode 4.25x; non-absorbed prompt (192-wide scores, 128-wide values) 1.25x of dense GQA
 
 CODING = h.C70[h.CODING[0]]
 C90 = h.C70[h.CODING[1]]
@@ -130,17 +135,21 @@ def multiples_cached() -> dict:
 BASES = {"cap": sv.DESIGNS["70b"]["cap-fp8-mid"], "spd": sv.DESIGNS["70b"]["spd-fp8-mid"],
          "b200": dict(placement="b200", sram_gib=0.0, kv="park-host", **FP8), "h100": dict(placement="h100", sram_gib=0.0, kv="park-host", **FP8)}
 BASES["cap1"] = dict(BASES["cap"], tp_force=1)       # fewer chips than INV-51's three: the chip rule's own count at 8-bit weights (the floor), one and two chips
-BASES["cap2"] = dict(BASES["cap"], tp_force=2)
+BASES["cap2"] = dict(BASES["cap"], tp_force=2)       # (the chip rule's floor at 8-bit weights is two chips, so one and two give the same run)
+BASES["cap4"] = dict(BASES["cap"], tp_force=4)       # more chips than INV-51's three, for bandwidth
+BASES["cap6"] = dict(BASES["cap"], tp_force=6)
 GPU = ("b200", "h100")
 
 
 def dname(base: str, variant: str, cell_key: str) -> str:
-    """The design name of (base, attention type) in a cell. The reference of cap and spd keeps INV-51's and INV-52's name so their brackets answer."""
+    """The design name of (base, attention type) in a cell. The reference of cap and spd keeps INV-51's and INV-52's name so their brackets answer.
+    The bytes-only runs keep the names they were first run under; the runs with attention arithmetic end in ``-ar``."""
     if variant == "gqa" and base in ("cap", "spd"):
         return {"cap": "cap-fp8-mid", "spd": "spd-fp8-mid"}[base]
-    if variant == "mla":
-        return f"{base}-mla"                         # one multiple for every workload
-    return f"{base}-{variant}-{cell_key}"
+    byt = variant.endswith("_b")
+    v = variant[:-2] if byt else variant
+    stem = f"{base}-mla" if v == "mla" else f"{base}-{v}-{cell_key}"      # one multiple of MLA for every workload
+    return stem if (byt or v == "gqa") else stem + "-ar"
 
 
 def register() -> None:
@@ -148,12 +157,15 @@ def register() -> None:
         return
     for ck in CELLS:
         for b, d in BASES.items():
-            for v in VARIANTS:
+            for v in VARIANTS + VARIANTS_B:
                 name = dname(b, v, ck)
                 dd = dict(d)
-                s = scale_of(ck, v)
+                v0 = v[:-2] if v.endswith("_b") else v
+                s = scale_of(ck, v0)
                 if s is not None:
                     dd["kv_scale"] = s
+                    if not v.endswith("_b"):                  # the attention arithmetic of the type: a window or a hybrid does its KV multiple of the work, latent attention more
+                        dd["attn_flops_scale"], dd["attn_prefill_scale"] = (round(MLA_ARITH, 4), round(MLA_ARITH_PREFILL, 4)) if v == "mla" else (s, s)
                 sv.DESIGNS["70b"][name] = dd
 
 
@@ -168,7 +180,7 @@ def stage_tasks(stage: int) -> list[tuple]:
     """Stages in priority order (each is a list of (cell, seed, design) brackets).
     1 coding cell, capacity-first, every attention type, seed 1 (cheap); 2 coding cell, speed-first, mla, sw8k and h8, seed 1; 3 capacity-first in the measured, public, reasoning and
     90% tool share cells, seed 1; 4 coding cell seeds 2 and 3, capacity-first; 5 commodity GPUs (B200 then H100) in the measured, public and reasoning cells, reference and mla, sw8k, h8, seed 1;
-    6 coding cell speed-first seeds 2 and 3 (mla, h8); 7 speed-first in the other cells (mla, h8), seed 1; 8 sw32k and h4 speed-first, coding cell, seed 1; 9 capacity-first on one and two chips, coding cell, gqa, mla, h8."""
+    6 coding cell speed-first seeds 2 and 3 (mla, h8); 7 speed-first in the other cells (mla, h8), seed 1; 8 sw32k and h4 speed-first, coding cell, seed 1; 9 capacity-first on one and two chips, coding cell, gqa, mla, h8; 10 the same on four and six chips."""
     V = VARIANTS
     out: list[tuple] = []
     if stage == 1:
@@ -182,13 +194,15 @@ def stage_tasks(stage: int) -> list[tuple]:
     elif stage == 5:
         out += [T(c, 1, g, v) for g in GPU for c in ("measured", "public", "reasoning") for v in ("gqa", "mla", "sw8k", "h8")]
     elif stage == 6:
-        out += [T("coding", s, "spd", v) for s in (2, 3) for v in ("gqa", "mla", "h8")]
+        out += [T("coding", s, "spd", v) for s in (2, 3) for v in ("gqa", "mla", "h8")]       # the reference rows are INV-52's
     elif stage == 7:
         out += [T(c, 1, "spd", v) for c in ("measured", "reasoning", "tool90") for v in ("mla", "h8")]
     elif stage == 8:
         out += [T("coding", 1, "spd", v) for v in ("sw32k", "h4")]
+    elif stage == 10:                     # and on four and six chips, coding cell
+        out += [T("coding", 1, b, v) for b in ("cap4", "cap6") for v in ("gqa", "mla", "h8")]
     elif stage == 9:                      # does the best chip count a copy move? capacity-first on one and two chips (three is stage 1), coding cell
-        out += [T("coding", 1, b, v) for b in ("cap1", "cap2") for v in ("gqa", "mla", "h8")]
+        out += [T("coding", 1, b, v) for b in ("cap2",) for v in ("gqa", "mla", "h8")]
     return out
 
 
@@ -216,6 +230,61 @@ def run_all(plan: bool, stage: int, workers: int) -> None:
             h.say(f"{c[0]} seed {seed} {d}: {r['status']} lo {r['lo']} hi {r['hi']}, ${r.get('usd_per_task') or 0:.4f} a task, {r['seconds']:.0f} s [{n} of {len(todo)}]")
 
 
+BIND = HERE / "inv55_binding.jsonl"
+
+
+def bind_tasks() -> list[tuple]:
+    """INV-25's doubling test at the first failing count of the variants' brackets (memory capacity, memory bandwidth, compute, and a no-link-latency run), as INV-51 and INV-52 ran it
+    on the reference rows (their records are read, not re-run)."""
+    out = [T("coding", 1, b, v) for b in ("cap", "spd") for v in ("mla", "sw8k", "h8")]
+    out += [T(c, 1, "cap", v) for c in ("measured", "reasoning") for v in ("mla", "h8")]
+    return out
+
+
+def bind_one(arg: tuple) -> dict:
+    import capacity_bisect as cb
+    import reference_bottlenecks as rb  # noqa: F401  (installs the ``cf`` counterfactual in ``build_cfg``)
+    from dataclasses import replace
+    import disagg_sim.hardware as hw
+    cell, seed, design = arg
+    b = h.load_done(h.BRACKETS)[cm.task_key(cell, seed, design)]
+    cache = h.make_cache()
+    run = cm.Runner(cache, True, path=h.CACHE)
+    src = cm.src_of(cache, cell, seed)
+    base = __import__("probe_audit").base_of(cell, design, src, seed)
+    hi = b["hi"]
+    out = {"key": cm.task_key(cell, seed, design), "hi": hi, "slo": {}}
+    out["slo"]["base"] = run(cb.probe_job(base, hi)).get("slo_attainment")
+    for c in ("kvcap", "bw", "flops"):
+        out["slo"][c] = run(dict(cb.probe_job(base, hi), cf=c)).get("slo_attainment")
+    if design.startswith("spd"):                     # the link term only exists for the many-chip design
+        lk = base.get("link") or "nvlink5"
+        nl = "nolink:" + lk
+        if nl not in hw.LINKS:
+            hw.LINKS[nl] = replace(hw.LINKS[lk], latency=1e-9)
+        out["slo"]["link"] = run(cb.probe_job(dict(base, link=nl), hi)).get("slo_attainment")
+    cm._append(BIND, out)
+    return out
+
+
+def run_bind(plan: bool, workers: int) -> None:
+    done = {json.loads(l)["key"] for l in BIND.read_text().splitlines() if l.strip()} if BIND.exists() else set()
+    bk = h.load_done(h.BRACKETS)
+    todo = [t for t in bind_tasks() if cm.task_key(*t) not in done and cm.task_key(*t) in bk]
+    h.say(f"binding: {len(todo)} to run")
+    if plan:
+        for t in todo:
+            print(cm.task_key(*t))
+        return
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for f in as_completed([ex.submit(bind_one, t) for t in todo]):
+            try:
+                r = f.result()
+                h.say(f"binding {r['key']}: {r['slo']}")
+            except Exception as e:  # noqa: BLE001
+                h.say(f"ERROR binding: {e!r}")
+
+
 def report() -> None:
     """examples/inv55_attention_types.json: every bracket of this study and the reference rows it is compared with, with the multiples used."""
     done = h.load_done(h.BRACKETS)
@@ -224,15 +293,26 @@ def report() -> None:
     for ck, cell in CELLS.items():
         for seed in (1, 2, 3):
             for base in BASES:
-                for v in VARIANTS:
+                for v in VARIANTS + VARIANTS_B:
                     k = cm.task_key(cell, seed, dname(base, v, ck))
                     r = done.get(k) or (ref.get(k) if v == "gqa" else None)
+                    if r is not None and r.get("design") != dname(base, v, ck):      # a name shared by two keys cannot occur; guard anyway
+                        continue
                     if r is None:
                         continue
                     d = sv.DESIGNS["70b"][dname(base, v, ck)]
-                    rows.append(dict(r, cell_key=ck, base=base, variant=v, kv_scale=d.get("kv_scale", 1.0), placement=d["placement"], from_reference=k not in done))
-    out = {"meta": {"multiples": multiples_cached(), "mla_scale": MLA_SCALE, "state_values_per_layer": STATE_VALUES, "state_bytes": STATE_BYTES, "windows": WINDOWS,
-                    "hybrids": HYBRIDS, "n_max": h.N_MAX}, "rows": rows}
+                    rows.append(dict(r, cell_key=ck, base=base, variant=v, kv_scale=d.get("kv_scale", 1.0), attn_flops_scale=d.get("attn_flops_scale", 1.0), attn_prefill_scale=d.get("attn_prefill_scale", 1.0), placement=d["placement"], from_reference=k not in done))
+    bind = {}
+    if BIND.exists():
+        bind = {json.loads(l)["key"]: json.loads(l) for l in BIND.read_text().splitlines() if l.strip()}
+    for f in ("inv51_binding.jsonl", "inv52_binding.jsonl"):          # the reference rows' own doubling runs
+        for l in (HERE / f).read_text().splitlines():
+            if l.strip():
+                r = json.loads(l)
+                if r["key"].endswith(("|cap-fp8-mid", "|spd-fp8-mid")):
+                    bind.setdefault(r["key"], r)
+    out = {"meta": {"multiples": multiples_cached(), "mla_scale": MLA_SCALE, "mla_arith_decode": round(MLA_ARITH, 4), "mla_arith_prefill": round(MLA_ARITH_PREFILL, 4), "state_values_per_layer": STATE_VALUES, "state_bytes": STATE_BYTES, "windows": WINDOWS,
+                    "hybrids": HYBRIDS, "n_max": h.N_MAX}, "rows": rows, "binding": bind}
     h.OUT.write_text(json.dumps(clean(out), indent=1, sort_keys=True) + "\n")
     print(len(rows), "rows ->", h.OUT)
 
@@ -241,7 +321,9 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     stg = int(a[a.index("--stage") + 1]) if "--stage" in a else 1
     wk = int(a[a.index("--workers") + 1]) if "--workers" in a else 2
-    if "--multiples" in a:
+    if "--bind" in a:
+        run_bind("--plan" in a, min(wk, 2))
+    elif "--multiples" in a:
         m = multiples()
         MULT.write_text(json.dumps(m, indent=1, sort_keys=True) + "\n")
         print(json.dumps(m, indent=1))

@@ -114,6 +114,11 @@ class ModelSpec:
     # every earlier number is unchanged. Latent attention, sliding-window or sparse layers are expressed as the multiple that gives
     # their published KV size (see examples/model_churn.py for the arithmetic of each shape).
     kv_scale: float = 1.0
+    # Attention arithmetic as a multiple of dense multi-head arithmetic (brief INV-55): ``attn_flops_scale`` for the decode-token attention (4 L d per cached position) and
+    # ``attn_prefill_scale`` for the prompt-token attention. 1.0 = off: the products below are then the integers they always were, so every earlier number is bit-identical.
+    # A sliding window or a hybrid with constant-state layers does less (its KV multiple), absorbed latent attention more (see examples/inv55_attention_types.py).
+    attn_flops_scale: float = 1.0
+    attn_prefill_scale: float = 1.0
 
     def __post_init__(self):
         if self.prefill_lm_head not in ("all", "last"):
@@ -127,6 +132,8 @@ class ModelSpec:
                 raise ValueError(f"unknown ced_replay_on {self.ced_replay_on!r}")
         if not self.kv_scale > 0:
             raise ValueError("kv_scale must be positive")
+        if not (self.attn_flops_scale > 0 and self.attn_prefill_scale > 0):
+            raise ValueError("attention arithmetic scales must be positive")
         if self.n_experts:
             if self.ced_encoder_layers:
                 raise ValueError("mixture-of-experts layers are modelled without CED only")
@@ -256,6 +263,18 @@ class ModelSpec:
     def kv_bytes_per_token(self) -> float:
         """K and V, for every layer, for one token."""
         return (2 * self.n_layers * self.n_kv_heads * self.head_dim) * self.kv_bytes * self.kv_scale
+
+    @cached_property
+    def attn_nd(self):
+        """layers x d_model of the decode attention term (an int when the option is off)."""
+        nd = self.n_layers * self.d_model
+        return nd if self.attn_flops_scale == 1.0 else nd * self.attn_flops_scale
+
+    @cached_property
+    def attn_nd_prefill(self):
+        """layers x d_model of the prompt attention term (an int when the option is off)."""
+        nd = self.n_layers * self.d_model
+        return nd if self.attn_prefill_scale == 1.0 else nd * self.attn_prefill_scale
 
     def handoff_bytes(self, prompt_len: int) -> float:
         """What prefill hands to decode over the KV link: the prompt's KV."""
@@ -906,7 +925,7 @@ class CostModel:
         else:
             flops = 2 * m.layer_params * tokens + 2 * m.vocab * m.d_model * len(prompt_lens)
         # causal attention: QK^T and AV, each 2*d*c FLOPs at position c (diagonal included)
-        flops += sum(2 * m.n_layers * m.d_model * s * (s + 1) for s in prompt_lens)
+        flops += sum(2 * m.attn_nd_prefill * s * (s + 1) for s in prompt_lens)
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(tokens), tokens * m.kv_bytes_per_token, tokens,
                                   tokens if m.prefill_lm_head == "all" else len(prompt_lens))
@@ -945,7 +964,7 @@ class CostModel:
         a list of (prompt length s, w)."""
         m = self.model
         rt = sum(w for _, w in replay)
-        flops = 2 * m.matmul_params * batch + 4 * m.n_layers * m.d_model * (ctx + batch)
+        flops = 2 * m.matmul_params * batch + 4 * m.attn_nd * (ctx + batch)
         flops += 2 * m.layer_params * rt
         flops += 2 * m.vocab * m.d_model * (rt if m.prefill_lm_head == "all" else len(replay))
         flops += sum(m.ced_replay_attention(m.n_layers, s, w) for s, w in replay)
@@ -965,7 +984,7 @@ class CostModel:
         hence ``ctx + batch`` positions (the self term was missing before 2026-10-03).
         """
         m = self.model
-        flops = 2 * m.matmul_params * batch + 4 * m.n_layers * m.d_model * (ctx + batch)
+        flops = 2 * m.matmul_params * batch + 4 * m.attn_nd * (ctx + batch)
         if self.parallel is not None:
             return self._parallel(flops, m.weight_bytes_read(batch), (ctx + batch) * m.kv_bytes_per_token, batch, batch)
         wb = m.weight_bytes_read(batch)
@@ -984,14 +1003,14 @@ class CostModel:
         is why piggy-backing prefill tokens on a memory-bound decode batch is nearly free. With no decode
         rows and p0 = 0 this is exactly ``prefill``. Attention models only (``sim.py`` checks)."""
         m = self.model
-        flops = 2 * m.matmul_params * batch + 4 * m.n_layers * m.d_model * (ctx + batch)
+        flops = 2 * m.matmul_params * batch + 4 * m.attn_nd * (ctx + batch)
         tokens, kv = batch, ctx + batch
         for p0, c, last in chunks:
             if m.prefill_lm_head == "all":
                 flops += 2 * m.matmul_params * c
             else:
                 flops += 2 * m.layer_params * c + (2 * m.vocab * m.d_model if last else 0)
-            flops += 2 * m.n_layers * m.d_model * c * (2 * p0 + c + 1)
+            flops += 2 * m.attn_nd_prefill * c * (2 * p0 + c + 1)
             tokens += c
             kv += p0 + c
         if self.parallel is not None:
@@ -1008,14 +1027,14 @@ class CostModel:
         attention is the causal tail 4 L d j for j = ctx_i + 1 .. ctx_i + c, which sums over the rows to
         2 L d c (2 ctx + batch (c + 1)); every position reaches the LM head (each needs its logits)."""
         m = self.model
-        flops = 2 * m.matmul_params * batch * c + 2 * m.n_layers * m.d_model * c * (2 * ctx + batch * (c + 1))
+        flops = 2 * m.matmul_params * batch * c + 2 * m.attn_nd * c * (2 * ctx + batch * (c + 1))
         tokens, kv = batch * c, ctx + batch * c
         for p0, cc, last in chunks:
             if m.prefill_lm_head == "all":
                 flops += 2 * m.matmul_params * cc
             else:
                 flops += 2 * m.layer_params * cc + (2 * m.vocab * m.d_model if last else 0)
-            flops += 2 * m.n_layers * m.d_model * cc * (2 * p0 + cc + 1)
+            flops += 2 * m.attn_nd_prefill * cc * (2 * p0 + cc + 1)
             tokens += cc
             kv += p0 + cc
         if self.parallel is not None:

@@ -320,6 +320,8 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
         model = replace(model, weight_bytes=1.0)
     if job.get("kv_scale"):                             # INV-16: absent from every earlier job
         model = replace(model, kv_scale=job["kv_scale"])
+    if job.get("attn_flops_scale"):                     # INV-55: absent from every earlier job
+        model = replace(model, attn_flops_scale=job["attn_flops_scale"], attn_prefill_scale=job.get("attn_prefill_scale", job["attn_flops_scale"]))
     placement, preset = job["placement"], job["preset"]
     w = AGENT_WORKLOADS[preset]
     if placement in BASELINES:
