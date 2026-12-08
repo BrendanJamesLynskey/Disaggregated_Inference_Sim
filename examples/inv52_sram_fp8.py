@@ -44,6 +44,11 @@ for _lv in ("middle", "high"):
     # the 70B capacity-first FP8 reference at the same link: INV-51's job (three chips)
     sv.DESIGNS["70b"].setdefault(f"cap-fp8-{_t}", dict(placement="hbm-4", sram_gib=0.0, kv="native", tp_force=3, link=_L, **FP8))
 
+for _lv in ("middle", "high"):          # INV-49's BF16 designs (their brackets are read from inv49_brackets.jsonl), for the report and the 16-bit comparison
+    for _size in ("70b", "8b"):
+        for _b in ("capacity", "speed", "hyb-hbm1"):
+            sv.DESIGNS[_size][f"{_b}-{TAG[_lv]}"] = dict(sv.DESIGNS[_size][_b], link=link_at("nvlink5", _lv))
+
 C70, C8 = h.C70, h.C8
 CODING, MEAS, REA = C70[h.CODING[0]], h.PRESET_CELLS[0], C70[h.CELLS70[2]]
 C90 = C70[h.CODING[1]]
@@ -73,6 +78,59 @@ def stage_tasks(stage: int) -> list[tuple]:
     elif stage == 6:
         out += [(CODING, sd, dn(d, HI)) for sd in (2, 3) for d in D]
     return out
+
+
+BIND = HERE / "inv52_binding.jsonl"
+
+
+def bind_tasks() -> list[tuple]:
+    """INV-25's doubling test at the first failing count of selected brackets (memory capacity, memory bandwidth, compute, and a no-link-latency run), as INV-51."""
+    out = [(c, 1, dn(d, MID)) for c in (CODING, C90, MEAS, REA) for d in ("spd-fp8", "hyb-fp8")]
+    out += [(CODING, 1, dn(d, HI)) for d in ("spd-fp8", "hyb-fp8")] + [(E8, 1, dn(d, MID)) for d in ("spd-fp8", "hyb-fp8")]
+    return out
+
+
+def bind_one(arg: tuple) -> dict:
+    import capacity_bisect as cb
+    import reference_bottlenecks as rb  # noqa: F401  (installs the ``cf`` counterfactual in ``build_cfg``)
+    from dataclasses import replace
+    import disagg_sim.hardware as hw
+    cell, seed, design = arg
+    b = h.load_done(h.BRACKETS)[cm.task_key(cell, seed, design)]
+    cache = h.make_cache()
+    run = cm.Runner(cache, True, path=h.CACHE)
+    src = cm.src_of(cache, cell, seed)
+    base = __import__("probe_audit").base_of(cell, design, src, seed)
+    hi = b["hi"]
+    out = {"key": cm.task_key(cell, seed, design), "hi": hi, "slo": {}}
+    out["slo"]["base"] = run(cb.probe_job(base, hi)).get("slo_attainment")
+    for c in ("kvcap", "bw", "flops"):
+        out["slo"][c] = run(dict(cb.probe_job(base, hi), cf=c)).get("slo_attainment")
+    lk = base.get("link") or "nvlink5"
+    nl = "nolink:" + lk
+    if nl not in hw.LINKS:
+        hw.LINKS[nl] = replace(hw.LINKS[lk], latency=1e-9)
+    out["slo"]["link"] = run(cb.probe_job(dict(base, link=nl), hi)).get("slo_attainment")
+    cm._append(BIND, out)
+    return out
+
+
+def run_bind(plan: bool, workers: int) -> None:
+    done = {json.loads(l)["key"] for l in BIND.read_text().splitlines() if l.strip()} if BIND.exists() else set()
+    bk = h.load_done(h.BRACKETS)
+    todo = [t for t in bind_tasks() if cm.task_key(*t) not in done and cm.task_key(*t) in bk]
+    h.say(f"binding: {len(todo)} to run")
+    if plan:
+        for t in todo:
+            print(cm.task_key(*t))
+        return
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for f in as_completed([ex.submit(bind_one, t) for t in todo]):
+            try:
+                r = f.result()
+                h.say(f"binding {r['key']}: {r['slo']}")
+            except Exception as e:  # noqa: BLE001
+                h.say(f"ERROR binding: {e!r}")
 
 
 def load_ref() -> dict:
@@ -119,14 +177,17 @@ def sizing() -> dict:
 def report() -> None:
     done = {**load_ref(), **h.load_done(h.BRACKETS)}
     rows = []
+    keep = {"capacity", "cap-fp8", "speed", "hyb-hbm1", "spd-fp8", "hyb-fp8", "cap8-fp8"}
     for r in done.values():
-        if r["design"] not in sv.DESIGNS[r["size"]]:
+        base, lv = r["design"].rsplit("-", 1)
+        if base not in keep or lv not in ("mid", "hi") or r["cell"] not in {c[0] for c in (CODING, MEAS, REA, C90, E8)}:
             continue
-        d = sv.DESIGNS[r["size"]][r["design"]]
-        if "link" not in d:
-            continue
-        rows.append(dict(r, placement=d["placement"], sram_gib=d["sram_gib"], tp_force=d.get("tp_force"), fp8=bool(d.get("weights_fp8")),
-                         rule_usd_per_hour=mh.usd_per_hour(d["placement"], d["sram_gib"]), step_us=hw_link_us(d["link"])))
+        d = sv.DESIGNS[r["size"]].get(r["design"])
+        if d is not None and "link" in d:
+            rows.append(dict(r, placement=d["placement"], sram_gib=d["sram_gib"], tp_force=d.get("tp_force"), fp8=bool(d.get("weights_fp8")),
+                             rule_usd_per_hour=mh.usd_per_hour(d["placement"], d["sram_gib"]), step_us=hw_link_us(d["link"])))
+        else:                       # an INV-49 or INV-51 reference row, kept as run (its own record carries placement, the rule price and the precision)
+            rows.append(dict(r, fp8=bool(r.get("fp8", False))))
     out = {"meta": {"levels_us_per_step": {k: dict(zip(LINK_LEVELS, v)) for k, v in LINK_LATENCY_US.items()}, "class": "scale-up-switch", "sizing": sizing()}, "rows": rows}
     h.OUT.write_text(json.dumps(clean(out), indent=1, sort_keys=True) + "\n")
     print(len(rows), "rows ->", h.OUT)
@@ -141,7 +202,9 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     stg = int(a[a.index("--stage") + 1]) if "--stage" in a else 1
     wk = int(a[a.index("--workers") + 1]) if "--workers" in a else 2
-    if "--sizing" in a:
+    if "--bind" in a:
+        run_bind("--plan" in a, min(wk, 2))
+    elif "--sizing" in a:
         print(json.dumps(sizing(), indent=1))
     elif "--report" in a:
         report()
