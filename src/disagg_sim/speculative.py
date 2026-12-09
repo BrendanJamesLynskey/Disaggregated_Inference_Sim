@@ -22,7 +22,7 @@ port's workload uses), so Python and JavaScript draw the same numbers: a drafted
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .hardware import ipow
 
@@ -41,7 +41,15 @@ class Speculative:
     prompt-lookup (n-gram) drafter, see ``LOOKUP_CALIBRATION``: it runs no draft model (no draft compute, no draft
     weights, no draft KV), costs ``lookup_s_per_token`` seconds of CPU per context token per row per step, and accepts
     by ``ngram_share``, the repeated-n-gram share of the context (0 to 1), instead of ``alpha`` (ignored), along
-    ``curve``: ``"power"`` (the main model) or ``"linear"`` (its bracket below the calibration share), see ``lookup_rates``."""
+    ``curve``: ``"power"`` (the main model) or ``"linear"`` (its bracket below the calibration share), see ``lookup_rates``.
+
+    ``on_parallel`` (brief INV-53, opt-in; False is bit-identical to every earlier run): allow speculative decoding with
+    pipeline parallelism and price the draft on the target's own parallel layout instead of as one unparallelised model
+    on the instance's devices. The verify pass is the target's ``step_spec`` (k + 1 positions per row through every
+    stage, one traversal of the ring per pass). A draft head (``"mtp"``, one layer) runs on one stage, its tp devices
+    with that stage's all-reduces and no extra traversal; a separate draft model is spread over the same stages and
+    each of its gamma passes is one traversal of the ring (every micro-batch, every stage hop). Draft weights count in
+    the tier split as for every draft. Not part of the lever summary string (``repr=False``)."""
 
     draft: str = "mtp"
     gamma: int = 3
@@ -51,6 +59,7 @@ class Speculative:
     ngram_share: float = 0.0
     lookup_s_per_token: float = 1.0e-8
     curve: str = "power"
+    on_parallel: bool = field(default=False, repr=False)
 
 
 def expected_tokens(alpha: float, gamma: int) -> float:

@@ -1303,7 +1303,7 @@ class ScheduledInstance(Instance):
         if self.lookup_on:         # prompt lookup (INV-22): the CPU's search of each row's context, nothing on the GPU
             lt = self.spec.lookup_s_per_token * ctx if b else 0.0
             return LeverStepCost(t.flops, t.bytes, t.time + lt, t.bound, t.compute_j + t.memory_j, t.compute_j,
-                                 t.memory_j, t.comm_time, t.comm_j, lt)
+                                 t.memory_j, t.comm_time, t.comm_j, lt, getattr(t, "stage_busy_s", 0.0))
         d = self.draft_cost
         parts = []
         if chunks:
@@ -1312,10 +1312,13 @@ class ScheduledInstance(Instance):
             for j in range(g):
                 parts.append(d.decode_sum(ctx + j * b, b))
         time, flops, nbytes, ec, em, dt = t.time, t.flops, t.bytes, t.compute_j, t.memory_j, 0.0
+        sb = getattr(t, "stage_busy_s", 0.0)
         for x in parts:
             time, flops, nbytes = time + x.time, flops + x.flops, nbytes + x.bytes
             ec, em, dt = ec + x.compute_j, em + x.memory_j, dt + x.time
-        return LeverStepCost(flops, nbytes, time, t.bound, ec + em, ec, em, t.comm_time, t.comm_j, dt)
+            if sb:                 # brief INV-53 (pipeline overlap only): a draft pass is a ring traversal (its own stage-seconds) or, for a head, one stage busy
+                sb += getattr(x, "stage_busy_s", 0.0) or x.time
+        return LeverStepCost(flops, nbytes, time, t.bound, ec + em, ec, em, t.comm_time, t.comm_j, dt, sb)
 
     def after_decode(self, rows: list[Request]) -> None:
         if self.spec is not None:
@@ -1996,8 +1999,8 @@ class Simulation:
             if sp.drafter == "head" and sp.draft != "mtp" and MODELS[sp.draft].vocab != m.vocab:
                 raise ValueError(f"draft {sp.draft} has a {MODELS[sp.draft].vocab}-token vocabulary, the target "
                                  f"{m.vocab}: speculative decoding needs the same one")
-            if any(p is not None and p.pp > 1 for p in (cfg.parallel, cfg.prefill_parallel, cfg.decode_parallel)):
-                raise ValueError("speculative decoding with pipeline parallelism is not modelled")
+            if not sp.on_parallel and any(p is not None and p.pp > 1 for p in (cfg.parallel, cfg.prefill_parallel, cfg.decode_parallel)):
+                raise ValueError("speculative decoding with pipeline parallelism is not modelled (opt in with Speculative.on_parallel, brief INV-53)")
 
     @staticmethod
     def make_draft(cfg: SimConfig) -> tuple[ModelSpec | None, float]:
@@ -2033,6 +2036,16 @@ class Simulation:
                                  f"for weight-only {cfg.weight_format})")
             kw["compute_speedup"] = sp
         if draft:
+            dpar = cfg.parallel_for(role)
+            if cfg.speculative.on_parallel and dpar is not None:       # brief INV-53: the draft on the target's layout
+                if cfg.speculative.draft == "mtp":                     # one layer: one stage's tp devices, no ring traversal
+                    dpar, n = replace(dpar, pp=1, pp_microbatches=1, pipeline="off"), dpar.tp
+                dm = self.draft_model
+                if dm.n_layers % dpar.pp:      # layers not divisible into the stages: the nearest multiple of the stage count (within a few per cent of the draft's work)
+                    dm = replace(dm, n_layers=max(dpar.pp, round(dm.n_layers / dpar.pp) * dpar.pp))
+                dpar.check(dm, n, f"{role} pool draft")
+                kw["parallel"] = dpar
+                return CostModel(dm, dev, n, 0.0, power_cap_w=cap if cap is not None else cfg.power_cap_w, dvfs=cfg.dvfs, **kw)
             return CostModel(self.draft_model, dev, n, 0.0, power_cap_w=cap if cap is not None else cfg.power_cap_w,
                              dvfs=cfg.dvfs, **kw)
         par = cfg.parallel_for(role)

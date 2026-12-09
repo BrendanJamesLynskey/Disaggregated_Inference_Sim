@@ -377,6 +377,10 @@ def build_cfg(job: dict) -> tuple[SimConfig, dict]:
         cfg = replace(cfg, device=replace(cfg.device, native_formats=cfg.device.native_formats + (("fp4", job.get("fp4_x", 4.0)),)))
     if job.get("weight_fmt"):                           # INV-26 (opt-in, absent from every earlier job): weights and compute in this format (W8A8 for "fp8")
         cfg = replace(cfg, weight_format=job["weight_fmt"], compute_format=job["weight_fmt"])
+    if "spec_k" in job:                                 # INV-53 (opt-in, absent from every earlier job): speculative decoding on the job's own parallel layout (pipeline allowed)
+        from disagg_sim.speculative import Speculative
+        cfg = replace(cfg, speculative=Speculative(job.get("spec_draft", "mtp"), job["spec_k"], job.get("spec_alpha", 0.7), job.get("seed", SEED),
+                                                   drafter=job.get("spec_drafter", "head"), ngram_share=job.get("spec_share", 0.0), on_parallel=True))
     if "max_batch" in job:                              # INV-18: the running-row limit of an instance (default 256)
         cfg = replace(cfg, max_decode_batch=job["max_batch"])
     return cfg, dict(tp=tp, pp=pp, ep=ep, chips_per_instance=n_chips, sram_gib=sram, node=job.get("node", 7))
@@ -430,6 +434,8 @@ def measure(job: dict) -> dict:
             "tok_s_user_p50": tp_[len(tp_) // 2] if tp_ else None, "tok_s_device": toks / (hi - lo) / devices,
             **({"ttft_p50": _pct([r.ttft for r in reqs if r.finish is not None and r.ttft is not None], 0.5),
                 "ttft_p95": _pct([r.ttft for r in reqs if r.finish is not None and r.ttft is not None], 0.95)} if job.get("ttft") else {}),
+            **({"spec_tokens_per_verify": m["scheduler"]["speculative"]["tokens_per_verify"], "spec_draft_time_frac": m["scheduler"]["speculative"]["draft_time_frac"]}
+               if job.get("spec_k") and "speculative" in m.get("scheduler", {}) else {}),
             "slo_attainment": m["throughput"]["slo_attainment"], "concurrent_sessions": inprog, "tool_wait_frac": tool_frac,
             "avg_power_w": m["energy"]["avg_power_W"],
             **({"stage_busy_frac": sum(i.stage_busy for i in res.instances) / (sum(i.busy for i in res.instances) * info["pp"])}
